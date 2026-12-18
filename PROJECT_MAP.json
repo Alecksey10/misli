@@ -1,0 +1,62 @@
+{
+  "project": "misli",
+  "purpose": "AI-maintained modular system: isolated data-collection/display modules + minimal-request storage/serving backend.",
+  "design_principles": {
+    "backend_role": [
+      "data_storage",
+      "module_isolation",
+      "batch_data_serving"
+    ],
+    "module_role": [
+      "data_collection",
+      "optional_data_display"
+    ],
+    "request_minimization": {
+      "for_agents": "Read AGENTS.md or PROJECT_MAP.json once; never scan unrelated modules.",
+      "for_runtime": "Use ingest_batch() and fetch_bundle() only; N+1 queries and per-item network calls are forbidden."
+    }
+  },
+  "entry_points": {
+    "agent_instructions": "AGENTS.md",
+    "machine_map": "PROJECT_MAP.json",
+    "architecture_doc": "docs/architecture.md",
+    "agent_workflow_doc": "docs/agent_workflow.md",
+    "test_command": "python3 -m unittest discover -s tests -v"
+  },
+  "layers": {
+    "backend": {
+      "path": "backend/",
+      "readme": "backend/README.md",
+      "files": {
+        "backend/contracts.py": "Dataclasses & protocols: DataRecord, BatchPayload, BundleRequest, BundleResponse, CollectorProtocol, ViewProtocol",
+        "backend/storage.py": "SQLite WAL batched storage: ingest_batch(), fetch_bundle()",
+        "backend/registry.py": "Module isolation & routing without cross-module coupling",
+        "backend/api.py": "Single-round-trip facade: push(batch), pull_bundle(request)"
+      }
+    },
+    "modules": {
+      "path": "modules/",
+      "readme": "modules/README.md",
+      "template": "modules/_template/",
+      "isolation_rules": [
+        "No imports between modules/* packages",
+        "No direct imports of backend.storage or backend.registry internals",
+        "Only depend on backend.contracts"
+      ],
+      "registered": {
+        "_template": {
+          "manifest": "modules/_template/module.json",
+          "collector": "modules/_template/collector.py",
+          "view": "modules/_template/view.py",
+          "role": "Reference template for isolated collector + optional view"
+        }
+      }
+    },
+    "tests": {
+      "path": "tests/",
+      "files": {
+        "tests/test_architecture.py": "AST module isolation check + batch storage/API round-trip tests"
+      }
+    }
+  }
+}

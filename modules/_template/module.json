@@ -1,0 +1,9 @@
+{
+  "id": "_template",
+  "version": "1.0.0",
+  "description": "Reference template for an isolated module (data collection + optional display).",
+  "collects": ["sample_metric"],
+  "has_view": true,
+  "depends_on_modules": [],
+  "allowed_backend_imports": ["backend.contracts"]
+}
