@@ -1,24 +1,26 @@
 {
   "project": "misli",
-  "purpose": "AI-maintained modular system: isolated data-collection/display modules + minimal-request storage/serving backend.",
+  "purpose": "AI-maintained modular system: isolated user-bound data-collection/display apps + minimal-request hybrid storage/serving backend.",
   "design_principles": {
     "backend_role": [
-      "data_storage",
+      "relational_meta_storage_users_and_apps",
+      "nosql_json_app_data_storage",
       "module_isolation",
       "batch_data_serving"
     ],
     "module_role": [
-      "data_collection",
+      "user_bound_data_collection",
       "optional_data_display"
     ],
     "request_minimization": {
       "for_agents": "Read AGENTS.md or PROJECT_MAP.json once; never scan unrelated modules.",
-      "for_runtime": "Use ingest_batch() and fetch_bundle() only; N+1 queries and per-item network calls are forbidden."
+      "for_runtime": "1 bundle fetch on start + 0 network requests during local execution + 1 batch ingest at session end."
     }
   },
   "entry_points": {
     "agent_instructions": "AGENTS.md",
     "machine_map": "PROJECT_MAP.json",
+    "implementation_blueprint": "docs/implementation_plan.md",
     "architecture_doc": "docs/architecture.md",
     "agent_workflow_doc": "docs/agent_workflow.md",
     "test_command": "python3 -m unittest discover -s tests -v"
@@ -28,10 +30,10 @@
       "path": "backend/",
       "readme": "backend/README.md",
       "files": {
-        "backend/contracts.py": "Dataclasses & protocols: DataRecord, BatchPayload, BundleRequest, BundleResponse, CollectorProtocol, ViewProtocol",
-        "backend/storage.py": "SQLite WAL batched storage: ingest_batch(), fetch_bundle()",
+        "backend/contracts.py": "Dataclasses & protocols: UserInfo, AppMeta, DataRecord(user_id), BatchPayload, BundleRequest, BundleResponse, StorageProtocol, CollectorProtocol, ViewProtocol",
+        "backend/storage.py": "SQLiteHybridStorage (SQL meta + JSON app_documents) + POSTGRES_SCHEMA_DDL (PostgreSQL + JSONB ready)",
         "backend/registry.py": "Module isolation & routing without cross-module coupling",
-        "backend/api.py": "Single-round-trip facade: push(batch), pull_bundle(request)"
+        "backend/api.py": "Single-round-trip facade: register_user, register_app_metadata, push, pull_bundle, render_bundle"
       }
     },
     "modules": {
@@ -40,8 +42,9 @@
       "template": "modules/_template/",
       "isolation_rules": [
         "No imports between modules/* packages",
-        "No direct imports of backend.storage or backend.registry internals",
-        "Only depend on backend.contracts"
+        "No direct imports of backend.storage, backend.registry, or backend.api",
+        "Only depend on backend.contracts",
+        "All records must be bound to user_id and emitted in batches"
       ],
       "registered": {
         "_template": {
@@ -49,13 +52,20 @@
           "collector": "modules/_template/collector.py",
           "view": "modules/_template/view.py",
           "role": "Reference template for isolated collector + optional view"
+        },
+        "light_sensitivity": {
+          "manifest": "modules/light_sensitivity/module.json",
+          "engine": "modules/light_sensitivity/engine.py",
+          "collector": "modules/light_sensitivity/collector.py",
+          "view": "modules/light_sensitivity/view.py",
+          "role": "Reaction speed & color sensitivity (CIE76 Delta E) test with unexpected delay, false-start guard, user-bound batching, and standalone HTML view"
         }
       }
     },
     "tests": {
       "path": "tests/",
       "files": {
-        "tests/test_architecture.py": "AST module isolation check + batch storage/API round-trip tests"
+        "tests/test_architecture.py": "AST module isolation check + hybrid storage + user-bound batching + light_sensitivity engine/collector/view tests"
       }
     }
   }

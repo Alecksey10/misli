@@ -1,4 +1,4 @@
-"""Template data collector: buffers items and emits a single BatchPayload."""
+"""Template data collector: buffers user-bound items and emits a single BatchPayload."""
 
 from __future__ import annotations
 
@@ -9,18 +9,26 @@ from backend.contracts import BatchPayload, DataRecord
 
 
 class TemplateCollector:
-    """Collects records into an internal buffer to flush in 1 batch."""
+    """Collects user-bound records into an internal buffer to flush in 1 batch."""
 
     module_id = "_template"
 
-    def __init__(self) -> None:
+    def __init__(self, default_user_id: str = "anonymous") -> None:
+        self._default_user_id = default_user_id
         self._buffer: list[DataRecord] = []
 
-    def record(self, key: str, payload: dict[str, Any], timestamp: float | None = None) -> None:
+    def record(
+        self,
+        key: str,
+        payload: dict[str, Any],
+        user_id: str | None = None,
+        timestamp: float | None = None,
+    ) -> None:
         """Queue a data point locally without touching storage or network."""
         self._buffer.append(
             DataRecord(
                 module_id=self.module_id,
+                user_id=user_id or self._default_user_id,
                 key=key,
                 payload=payload,
                 timestamp=time.time() if timestamp is None else timestamp,
