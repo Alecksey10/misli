@@ -23,6 +23,7 @@
     "agent_guide": "docs/hermes_map.md",
     "machine_map": "PROJECT_MAP.json",
     "app_contract_doc": "docs/app_contract.md",
+    "cognitive_apps_arch": "docs/cognitive_apps_architecture.md",
     "human_readme": "README.md",
     "backend_app": "backend/main.py",
     "apps_catalog": "backend/apps_catalog.py",
@@ -96,6 +97,18 @@
       "spatial-kbd-nav": {
         "runner": "frontend/src/apps/spatial-kbd-nav/Runner.tsx",
         "status": "active"
+      },
+      "color-discrimination": {
+        "runner": "frontend/src/apps/color-discrimination/Runner.tsx",
+        "status": "active"
+      },
+      "geometric-kinematics": {
+        "runner": "frontend/src/apps/geometric-kinematics/Runner.tsx",
+        "status": "active"
+      },
+      "center-of-mass": {
+        "runner": "frontend/src/apps/center-of-mass/Runner.tsx",
+        "status": "active"
       }
     },
     "catalog_placeholders": [
@@ -103,7 +116,6 @@
       "visual-scene-analysis",
       "working-memory",
       "reaction-speed",
-      "color-discrimination",
       "logic-patterns"
     ]
   },

@@ -1,6 +1,9 @@
 import type { ComponentType } from 'react';
 import type { AppRunnerProps } from './contract';
 import { SpatialKbdRunner } from './spatial-kbd-nav/Runner';
+import { ColorDiscriminationRunner } from './color-discrimination/Runner';
+import { GeometricKinematicsRunner } from './geometric-kinematics/Runner';
+import { CenterOfMassRunner } from './center-of-mass/Runner';
 
 /**
  * Реестр реализованных приложений (frontend).
@@ -12,4 +15,7 @@ import { SpatialKbdRunner } from './spatial-kbd-nav/Runner';
  */
 export const APP_RUNNERS: Record<string, ComponentType<AppRunnerProps>> = {
   'spatial-kbd-nav': SpatialKbdRunner,
+  'color-discrimination': ColorDiscriminationRunner,
+  'geometric-kinematics': GeometricKinematicsRunner,
+  'center-of-mass': CenterOfMassRunner,
 };
