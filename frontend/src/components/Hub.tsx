@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { apiGet } from '../api';
 import type { AppManifest } from '../apps/contract';
-import { Play, Sparkles, Compass, BookOpen, Eye, Brain, Zap, Palette, Layers, Search } from 'lucide-react';
+import { APP_RUNNERS } from '../apps/registry';
+import { Play, Sparkles, Compass, BookOpen, Eye, Brain, Zap, Palette, Layers, Search, CheckCircle2, Clock } from 'lucide-react';
 
 interface HubProps {
   onSelectApp: (appManifest: AppManifest) => void;
@@ -71,7 +72,7 @@ export const Hub: React.FC<HubProps> = ({ onSelectApp, initialApps }) => {
             Система оценки и динамики человеческих способностей
           </h1>
           <p className="text-slate-300 text-lg mb-6 leading-relaxed">
-            Набор специализированных приложений для тестирования навигации, памяти, внимания, реакции и логики с детальным сбором телеметрии и аналитикой.
+            Платформа содержит полностью реализованные интерактивные тесты с симуляциями и концептуальные модули.
           </p>
         </div>
       </div>
@@ -110,19 +111,37 @@ export const Hub: React.FC<HubProps> = ({ onSelectApp, initialApps }) => {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {filteredApps.map(app => {
           const IconComponent = CATEGORY_ICONS[app.category] || Compass;
+          const isImplemented = Boolean(APP_RUNNERS[app.app_id]);
+
           return (
             <div
               key={app.app_id}
-              className="bg-slate-900 border border-slate-800 rounded-3xl p-6 flex flex-col justify-between hover:border-indigo-500/50 transition group shadow-xl"
+              className={`bg-slate-900 border rounded-3xl p-6 flex flex-col justify-between transition group shadow-xl ${
+                isImplemented
+                  ? 'border-slate-800 hover:border-indigo-500/50'
+                  : 'border-slate-800/60 opacity-85 hover:border-slate-700'
+              }`}
             >
               <div>
                 <div className="flex items-center justify-between mb-4">
-                  <div className="p-3 bg-indigo-600/20 text-indigo-400 rounded-2xl group-hover:scale-110 transition duration-300">
+                  <div className={`p-3 rounded-2xl group-hover:scale-110 transition duration-300 ${
+                    isImplemented ? 'bg-indigo-600/20 text-indigo-400' : 'bg-slate-800 text-slate-400'
+                  }`}>
                     <IconComponent className="w-6 h-6" />
                   </div>
-                  <span className="text-xs bg-slate-800 text-slate-400 px-2.5 py-1 rounded-full font-medium">
-                    v{app.version}
-                  </span>
+                  <div className="flex items-center space-x-2">
+                    {isImplemented ? (
+                      <span className="inline-flex items-center space-x-1 text-xs bg-emerald-500/20 text-emerald-300 px-2.5 py-1 rounded-full font-semibold">
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span>Готово (v{app.version})</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center space-x-1 text-xs bg-amber-500/20 text-amber-300 px-2.5 py-1 rounded-full font-medium">
+                        <Clock className="w-3 h-3" />
+                        <span>Концепт / Болванка</span>
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="text-xs font-semibold text-indigo-400 uppercase tracking-wider mb-1">
@@ -138,10 +157,14 @@ export const Hub: React.FC<HubProps> = ({ onSelectApp, initialApps }) => {
 
               <button
                 onClick={() => onSelectApp(app)}
-                className="w-full py-3 bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white font-semibold rounded-xl transition flex items-center justify-center space-x-2 shadow-md group-hover:bg-indigo-600 group-hover:text-white"
+                className={`w-full py-3 font-semibold rounded-xl transition flex items-center justify-center space-x-2 shadow-md ${
+                  isImplemented
+                    ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/20'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                }`}
               >
                 <Play className="w-4 h-4 fill-current" />
-                <span>Запустить задачу</span>
+                <span>{isImplemented ? 'Запустить тест' : 'Открыть демо-концепт'}</span>
               </button>
             </div>
           );
