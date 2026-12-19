@@ -100,15 +100,18 @@
       },
       "color-discrimination": {
         "runner": "frontend/src/apps/color-discrimination/Runner.tsx",
-        "status": "active"
+        "status": "active",
+        "description": "Adaptive CIE76 Delta-E JND color vision test"
       },
       "geometric-kinematics": {
         "runner": "frontend/src/apps/geometric-kinematics/Runner.tsx",
-        "status": "active"
+        "status": "active",
+        "description": "Falling rods and brackets kinematics intuition test"
       },
       "center-of-mass": {
         "runner": "frontend/src/apps/center-of-mass/Runner.tsx",
-        "status": "active"
+        "status": "active",
+        "description": "Polygon centroid and needle balance physics test"
       }
     },
     "catalog_placeholders": [
