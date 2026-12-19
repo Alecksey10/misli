@@ -1,112 +1,101 @@
-"""Shared data contracts between isolated modules and the backend.
+"""Минимальный zero-dependency контракт данных платформы Misli.
 
-Only this module may be imported by modules/*.
+Только stdlib Python — импортируется и в FastAPI-бэкенде, и в CI-тестах
+без установки внешних пакетов.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any, Protocol, Sequence, runtime_checkable
+from typing import Any, Dict, List, Tuple
+
+API_PREFIX = "/api/v1"
+
+APP_REQUIRED_FIELDS: Tuple[str, ...] = (
+    "app_id",
+    "title",
+    "version",
+    "category",
+    "category_title",
+    "description",
+    "modes",
+    "default_config",
+)
+
+EVENT_REQUIRED_FIELDS: Tuple[str, ...] = ("event_type", "t_ms")
+
+MAX_EVENTS_PER_BATCH = 50_000
 
 
-@dataclass(frozen=True, slots=True)
-class UserInfo:
-    """Relational/organizational entity representing a user."""
+def validate_app_manifest(manifest: Dict[str, Any]) -> List[str]:
+    """Проверяет манифест приложения. Возвращает список ошибок (пусто = валидно)."""
+    errors: List[str] = []
+    if not isinstance(manifest, dict):
+        return ["Manifest must be a dict"]
 
-    user_id: str
-    display_name: str
-    metadata: dict[str, Any] = field(default_factory=dict)
-    created_at: float = 0.0
+    for field in APP_REQUIRED_FIELDS:
+        if field not in manifest:
+            errors.append(f"Missing required field: {field}")
 
+    app_id = manifest.get("app_id")
+    if isinstance(app_id, str):
+        if not app_id or not all(ch.islower() or ch.isdigit() or ch == "-" for ch in app_id):
+            errors.append(f"app_id must be kebab-case lowercase: {app_id!r}")
+    elif "app_id" in manifest:
+        errors.append("app_id must be a string")
 
-@dataclass(frozen=True, slots=True)
-class AppMeta:
-    """Relational/organizational metadata describing an isolated app module."""
+    modes = manifest.get("modes")
+    if "modes" in manifest:
+        if not isinstance(modes, list) or not modes:
+            errors.append("modes must be a non-empty list")
+        else:
+            for idx, mode in enumerate(modes):
+                if not isinstance(mode, dict) or not mode.get("mode_id") or not mode.get("title"):
+                    errors.append(f"modes[{idx}] must contain non-empty mode_id and title")
 
-    module_id: str
-    version: str
-    schema_version: str = "1.0"
-    config: dict[str, Any] = field(default_factory=dict)
-    updated_at: float = 0.0
+    if "default_config" in manifest and not isinstance(manifest["default_config"], dict):
+        errors.append("default_config must be a dict")
 
-
-@dataclass(frozen=True, slots=True)
-class DataRecord:
-    """Single NoSQL/JSON-like document owned by a module and bound to a user."""
-
-    module_id: str
-    user_id: str
-    key: str
-    payload: dict[str, Any]
-    timestamp: float
-
-
-@dataclass(frozen=True, slots=True)
-class BatchPayload:
-    """Batched write unit to minimize network and DB requests."""
-
-    module_id: str
-    records: Sequence[DataRecord]
-    user_id: str | None = None
+    return errors
 
 
-@dataclass(frozen=True, slots=True)
-class BundleRequest:
-    """Single request to fetch user-bound data (and optional metadata) for modules."""
+def validate_session_submission(payload: Dict[str, Any]) -> List[str]:
+    """Проверяет пакет отправки сессии (POST /api/v1/sessions/submit)."""
+    errors: List[str] = []
+    if not isinstance(payload, dict):
+        return ["Submission payload must be a dict"]
 
-    module_ids: Sequence[str]
-    user_id: str | None = None
-    limit_per_module: int = 100
-    since_timestamp: float | None = None
-    include_metadata: bool = False
+    for field in ("app_id", "mode_id"):
+        val = payload.get(field)
+        if not isinstance(val, str) or not val.strip():
+            errors.append(f"{field} must be a non-empty string")
 
+    for field in ("config", "summary"):
+        if field in payload and not isinstance(payload[field], dict):
+            errors.append(f"{field} must be a dict")
 
-@dataclass(frozen=True, slots=True)
-class BundleResponse:
-    """Aggregated response grouped by module_id in a single round-trip."""
+    client_session_id = payload.get("client_session_id")
+    if client_session_id is not None and (
+        not isinstance(client_session_id, str) or not client_session_id.strip() or len(client_session_id) > 128
+    ):
+        errors.append("client_session_id must be a non-empty string up to 128 chars")
 
-    data: dict[str, list[DataRecord]] = field(default_factory=dict)
-    user: UserInfo | None = None
-    app_metadata: dict[str, AppMeta] = field(default_factory=dict)
+    events = payload.get("events", [])
+    if not isinstance(events, list):
+        errors.append("events must be a list")
+    else:
+        if len(events) > MAX_EVENTS_PER_BATCH:
+            errors.append(f"events count exceeds limit ({MAX_EVENTS_PER_BATCH})")
+        for idx, ev in enumerate(events):
+            if not isinstance(ev, dict):
+                errors.append(f"events[{idx}] must be a dict")
+                continue
+            event_type = ev.get("event_type")
+            if not isinstance(event_type, str) or not event_type.strip():
+                errors.append(f"events[{idx}].event_type must be a non-empty string")
+            t_ms = ev.get("t_ms")
+            if isinstance(t_ms, bool) or not isinstance(t_ms, (int, float)):
+                errors.append(f"events[{idx}].t_ms must be a number")
+            if "payload" in ev and not isinstance(ev["payload"], dict):
+                errors.append(f"events[{idx}].payload must be a dict")
 
-
-@runtime_checkable
-class StorageProtocol(Protocol):
-    """Abstraction over hybrid storage (relational meta + JSON/NoSQL app records)."""
-
-    def upsert_user(self, user: UserInfo) -> None:
-        ...
-
-    def upsert_app_metadata(self, meta: AppMeta) -> None:
-        ...
-
-    def ingest_batch(self, batch: BatchPayload) -> int:
-        ...
-
-    def fetch_bundle(self, request: BundleRequest) -> BundleResponse:
-        ...
-
-    def close(self) -> None:
-        ...
-
-
-@runtime_checkable
-class CollectorProtocol(Protocol):
-    """Contract for modules that collect user-bound data and emit it in batches."""
-
-    module_id: str
-
-    def collect_batch(self) -> BatchPayload:
-        """Collect buffered/new records and return them as a single batch."""
-        ...
-
-
-@runtime_checkable
-class ViewProtocol(Protocol):
-    """Optional contract for modules that render data from a backend bundle."""
-
-    module_id: str
-
-    def render(self, bundle: BundleResponse) -> Any:
-        """Render module output strictly from the provided BundleResponse."""
-        ...
+    return errors

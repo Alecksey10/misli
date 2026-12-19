@@ -1,0 +1,92 @@
+"""Реестр метаданных приложений платформы Misli (single source of truth).
+
+Чтобы добавить новое приложение в каталог, добавьте запись в APPS_REGISTRY
+и зарегистрируйте его React-компонент в frontend/src/apps/registry.ts.
+Схема SQL при этом не меняется — config/events/summary хранятся как JSON.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+APPS_REGISTRY: List[Dict[str, Any]] = [
+    {
+        "app_id": "spatial-kbd-nav",
+        "title": "Пространственная навигация (Клавиатура)",
+        "version": "1.0.0",
+        "category": "spatial-nav",
+        "category_title": "1. Навигация в пространстве",
+        "description": "Оценка скорости освоения пространства и моторной точности через комбинации клавиш (QWAS, NumPad, сетка 16 клавиш и кастомные пресеты). Измеряет время реакции, точность, ошибки и отмены.",
+        "modes": [
+            {"mode_id": "standard", "title": "Стандартный спринт (20 целей)"},
+            {"mode_id": "endless", "title": "Бесконечный режим (на время)"},
+        ],
+        "default_config": {
+            "preset_name": "qwas-4",
+            "trial_count": 10,
+            "target_radius_norm": 0.08,
+        },
+    },
+    {
+        "app_id": "language-context",
+        "title": "Различение контекстов и лексики",
+        "version": "1.0.0",
+        "category": "language",
+        "category_title": "2. Знание языка",
+        "description": "Тестирование семантического понимания и различения многозначных слов в зависимости от контекста предложения.",
+        "modes": [{"mode_id": "classic", "title": "Классический тест"}],
+        "default_config": {"item_count": 10},
+    },
+    {
+        "app_id": "visual-scene-analysis",
+        "title": "Анализ сцены и поиск аномалий",
+        "version": "1.0.0",
+        "category": "visual-scene",
+        "category_title": "3. Понимание происходящего на экране",
+        "description": "Поиск объектов, определение цвета (например, неба), обнаружение аномалий и точное позиционирование элементов.",
+        "modes": [{"mode_id": "spot_anomaly", "title": "Поиск аномалий"}],
+        "default_config": {"difficulty": "medium"},
+    },
+    {
+        "app_id": "working-memory",
+        "title": "Проверка рабочей памяти",
+        "version": "1.0.0",
+        "category": "memory",
+        "category_title": "4. Проверка памяти",
+        "description": "Запоминание и воспроизведение последовательностей символов, позиций или паттернов с нарастающей сложностью.",
+        "modes": [{"mode_id": "span_test", "title": "Тест объёма памяти"}],
+        "default_config": {"start_span": 3},
+    },
+    {
+        "app_id": "reaction-speed",
+        "title": "Скорость сложной реакции",
+        "version": "1.0.0",
+        "category": "reaction",
+        "category_title": "5. Проверка скорости реакции",
+        "description": "Измерение времени простой и дифференцированной реакции на визуальные и звуковые стимулы.",
+        "modes": [{"mode_id": "choice_reaction", "title": "Реакция выбора"}],
+        "default_config": {"stimulus_count": 15},
+    },
+    {
+        "app_id": "color-discrimination",
+        "title": "Различение цветов и оттенков",
+        "version": "1.0.0",
+        "category": "color-vision",
+        "category_title": "6. Проверка различения цветов",
+        "description": "Поиск аномальных оттенков в палитре (тест Фарнсворта-Манселла и градиентные градации).",
+        "modes": [{"mode_id": "gradient_find", "title": "Градиентный тест"}],
+        "default_config": {"grid_size": 4},
+    },
+    {
+        "app_id": "logic-patterns",
+        "title": "Логические тесты и паттерны",
+        "version": "1.0.0",
+        "category": "logic",
+        "category_title": "7. Логические тесты",
+        "description": "Прогрессивные матрицы Равена, дедуктивные задачи и поиск закономерностей в рядах.",
+        "modes": [{"mode_id": "matrix_series", "title": "Матрицы"}],
+        "default_config": {"question_count": 8},
+    },
+]
+
+APPS_BY_ID: Dict[str, Dict[str, Any]] = {app["app_id"]: app for app in APPS_REGISTRY}

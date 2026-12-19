@@ -1,72 +1,117 @@
 {
   "project": "misli",
-  "purpose": "AI-maintained modular system: isolated user-bound data-collection/display apps + minimal-request hybrid storage/serving backend.",
-  "design_principles": {
-    "backend_role": [
-      "relational_meta_storage_users_and_apps",
-      "nosql_json_app_data_storage",
-      "module_isolation",
-      "batch_data_serving"
-    ],
-    "module_role": [
-      "user_bound_data_collection",
-      "optional_data_display"
-    ],
-    "request_minimization": {
-      "for_agents": "Read AGENTS.md or PROJECT_MAP.json once; never scan unrelated modules.",
-      "for_runtime": "1 bundle fetch on start + 0 network requests during local execution + 1 batch ingest at session end."
-    }
-  },
+  "purpose": "Cognitive metrics platform with minimal-request API contract and AI/Hermes navigation map.",
+  "ignore_dirs": [
+    "node_modules",
+    "frontend/node_modules",
+    "frontend-server/node_modules",
+    "frontend/dist",
+    "dist",
+    "backend/.venv",
+    ".git",
+    "__pycache__"
+  ],
+  "ignore_files": [
+    "backend/data.db",
+    "*.db",
+    "*.sqlite",
+    "*.sqlite3",
+    "frontend/package-lock.json",
+    "frontend-server/package-lock.json"
+  ],
   "entry_points": {
-    "agent_instructions": "AGENTS.md",
+    "agent_guide": "docs/hermes_map.md",
     "machine_map": "PROJECT_MAP.json",
-    "implementation_blueprint": "docs/implementation_plan.md",
-    "architecture_doc": "docs/architecture.md",
-    "agent_workflow_doc": "docs/agent_workflow.md",
-    "test_command": "python3 -m unittest discover -s tests -v"
+    "app_contract_doc": "docs/app_contract.md",
+    "human_readme": "README.md",
+    "backend_app": "backend/main.py",
+    "apps_catalog": "backend/apps_catalog.py",
+    "backend_contracts": "backend/contracts.py",
+    "frontend_api": "frontend/src/api.ts",
+    "frontend_contract": "frontend/src/apps/contract.ts",
+    "frontend_registry": "frontend/src/apps/registry.ts",
+    "frontend_template": "frontend/src/apps/_template/Runner.tsx",
+    "frontend_shell": "frontend/src/App.tsx",
+    "ci_workflow": ".github/workflows/ci.yml"
   },
-  "layers": {
-    "backend": {
-      "path": "backend/",
-      "readme": "backend/README.md",
-      "files": {
-        "backend/contracts.py": "Dataclasses & protocols: UserInfo, AppMeta, DataRecord(user_id), BatchPayload, BundleRequest, BundleResponse, StorageProtocol, CollectorProtocol, ViewProtocol",
-        "backend/storage.py": "SQLiteHybridStorage (SQL meta + JSON app_documents) + POSTGRES_SCHEMA_DDL (PostgreSQL + JSONB ready)",
-        "backend/registry.py": "Module isolation & routing without cross-module coupling",
-        "backend/api.py": "Single-round-trip facade: register_user, register_app_metadata, push, pull_bundle, render_bundle"
-      }
+  "request_budget": {
+    "agent": {
+      "discovery": "1 read (docs/hermes_map.md or PROJECT_MAP.json); never scan ignore_dirs or unrelated apps",
+      "add_app_files_touched": [
+        "backend/apps_catalog.py",
+        "frontend/src/apps/<app_id>/Runner.tsx",
+        "frontend/src/apps/registry.ts"
+      ]
     },
-    "modules": {
-      "path": "modules/",
-      "readme": "modules/README.md",
-      "template": "modules/_template/",
-      "isolation_rules": [
-        "No imports between modules/* packages",
-        "No direct imports of backend.storage, backend.registry, or backend.api",
-        "Only depend on backend.contracts",
-        "All records must be bound to user_id and emitted in batches"
-      ],
-      "registered": {
-        "_template": {
-          "manifest": "modules/_template/module.json",
-          "collector": "modules/_template/collector.py",
-          "view": "modules/_template/view.py",
-          "role": "Reference template for isolated collector + optional view"
-        },
-        "light_sensitivity": {
-          "manifest": "modules/light_sensitivity/module.json",
-          "engine": "modules/light_sensitivity/engine.py",
-          "collector": "modules/light_sensitivity/collector.py",
-          "view": "modules/light_sensitivity/view.py",
-          "role": "Reaction speed & color sensitivity (CIE76 Delta E) test with unexpected delay, false-start guard, user-bound batching, and standalone HTML view"
-        }
-      }
-    },
-    "tests": {
-      "path": "tests/",
-      "files": {
-        "tests/test_architecture.py": "AST module isolation check + hybrid storage + user-bound batching + light_sensitivity engine/collector/view tests"
-      }
+    "runtime": {
+      "before_requests_load_plus_10_trials": 27,
+      "after_requests_load_plus_10_trials": 2,
+      "startup": "1x GET /api/v1/bootstrap (user + guest creation + apps catalog + session count)",
+      "active_session": "0 HTTP requests (local state + in-memory event buffer)",
+      "session_finish": "1x POST /api/v1/sessions/submit (atomic SQLite transaction, idempotent via client_session_id)",
+      "stats": "1x GET /api/v1/user/stats (cached Bearer token, no /auth/me preflight)"
     }
+  },
+  "endpoints": {
+    "minimal_contract": {
+      "GET /api/v1/bootstrap": "Optional Bearer token -> {user, apps, completed_sessions_count, token_created, token?}",
+      "POST /api/v1/sessions/submit": "Bearer token + {app_id, mode_id, config, events, summary, client_session_id?, started_at?, finished_at?} -> {status, session_id, ingested_events, deduplicated}"
+    },
+    "read": {
+      "GET /api/v1/user/stats": "Bearer token -> {user (no api_token), completed_sessions_count, sessions}",
+      "GET /api/v1/apps": "Public -> {apps}",
+      "GET /api/v1/apps/{app_id}/manifest": "Public -> AppManifest"
+    },
+    "legacy_compat": {
+      "POST /api/v1/auth/guest": "Create guest user and return token",
+      "GET /api/v1/auth/me": "Validate Bearer token",
+      "POST /api/v1/sessions": "Start active session",
+      "POST /api/v1/sessions/{session_id}/events:batch": "Append event batch",
+      "POST /api/v1/sessions/{session_id}/complete": "Mark session completed with summary"
+    }
+  },
+  "storage": {
+    "engine": "sqlite3 (default: backend/data.db, override via MISLI_DB_PATH)",
+    "tables": {
+      "users": "id PK, username UNIQUE, display_name, api_token, is_guest, created_at",
+      "sessions": "id PK, user_id, app_id, mode_id, config_json, status, summary_json, started_at, finished_at",
+      "session_events": "id PK AUTOINCREMENT, session_id, event_type, payload_json, t_ms, created_at"
+    },
+    "indexes": [
+      "idx_users_api_token ON users(api_token)",
+      "idx_sessions_user_status_finished ON sessions(user_id, status, finished_at DESC)",
+      "idx_session_events_session ON session_events(session_id)"
+    ],
+    "new_app_ddl_changes_required": false
+  },
+  "apps": {
+    "template": "frontend/src/apps/_template/Runner.tsx",
+    "isolation_rules": [
+      "No relative imports between sibling apps in frontend/src/apps/<other>/",
+      "No direct fetch('/api/v1/...') inside app runners; use submitSession() from ../../api",
+      "Buffer all events locally; send 1 batch at session completion",
+      "Never pass user_id in request bodies; backend derives user_id from Bearer token"
+    ],
+    "implemented": {
+      "spatial-kbd-nav": {
+        "runner": "frontend/src/apps/spatial-kbd-nav/Runner.tsx",
+        "status": "active"
+      }
+    },
+    "catalog_placeholders": [
+      "language-context",
+      "visual-scene-analysis",
+      "working-memory",
+      "reaction-speed",
+      "color-discrimination",
+      "logic-patterns"
+    ]
+  },
+  "commands": {
+    "ci_tests": "python3 -m unittest discover -s tests -v",
+    "backend_smoke": "backend/.venv/bin/python backend/test_api.py",
+    "frontend_build": "cd frontend && npm run build",
+    "install": "./install_all.sh",
+    "run": "./run_all.sh"
   }
 }
