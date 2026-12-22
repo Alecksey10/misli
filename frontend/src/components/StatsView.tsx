@@ -1,20 +1,59 @@
-import React, { useEffect, useState } from 'react';
-import { apiGet } from '../api';
-import { Trophy, Clock, Target, AlertTriangle } from 'lucide-react';
+import React, { useEffect, useState, useCallback } from 'react';
+import { apiGet, hasLiveFullToken } from '../api';
+import { Trophy, KeyRound, ShieldAlert } from 'lucide-react';
 
-export const StatsView: React.FC = () => {
+interface StatsViewProps {
+  onOpenAuth: (mode: 'login' | 'register' | 'elevate') => void;
+}
+
+export const StatsView: React.FC<StatsViewProps> = ({ onOpenAuth }) => {
   const [stats, setStats] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const fetchStats = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await apiGet('/user/stats', 'stats');
+      setStats(data);
+    } catch (err: any) {
+      if (err?.code === 'full_required' || err?.status === 403) {
+        setError('Для просмотра подробной статистики и истории необходим полный доступ к аккаунту.');
+      } else {
+        setError(err?.message || 'Не удалось загрузить статистику');
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    apiGet('/user/stats')
-      .then(data => setStats(data))
-      .catch(err => console.error(err))
-      .finally(() => setLoading(false));
-  }, []);
+    fetchStats();
+  }, [fetchStats]);
 
   if (loading) {
     return <div className="text-center py-20 text-slate-400">Загрузка статистики...</div>;
+  }
+
+  if (error) {
+    return (
+      <div className="max-w-4xl mx-auto px-4 py-20 text-center">
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 flex flex-col items-center">
+          <div className="p-4 bg-indigo-600/20 text-indigo-400 rounded-2xl mb-4">
+            <KeyRound className="w-8 h-8" />
+          </div>
+          <h2 className="text-xl font-bold text-white mb-2">Требуется подтверждение</h2>
+          <p className="text-slate-400 max-w-md mb-6">{error}</p>
+          <button
+            onClick={() => onOpenAuth(hasLiveFullToken() ? 'login' : 'elevate')}
+            className="px-6 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl transition"
+          >
+            {hasLiveFullToken() ? 'Войти в аккаунт' : 'Подтвердить пароль'}
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (

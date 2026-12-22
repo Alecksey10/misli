@@ -22,10 +22,45 @@ export interface AuthUser {
   created_at?: string;
 }
 
+export type TokenKind = 'full' | 'test' | 'guest';
+
+export interface AuthTokenInfo {
+  token_id: string;
+  kind: TokenKind;
+  scopes: string[];
+  expires_at: string | null;
+}
+
+export interface IssuedToken {
+  token: string;
+  token_id: string;
+  expires_at: string;
+  scopes: string[];
+}
+
+export interface AuthPairResponse {
+  user: AuthUser;
+  tokens: {
+    full: IssuedToken;
+    test: IssuedToken;
+  };
+  upgraded_from_guest?: boolean;
+  completed_sessions_count: number;
+}
+
+export interface ElevateResponse {
+  user: AuthUser;
+  tokens: {
+    full: IssuedToken;
+    test?: IssuedToken;
+  };
+}
+
 export interface BootstrapResponse {
   user: AuthUser;
   apps: AppManifest[];
   completed_sessions_count: number;
+  auth?: AuthTokenInfo;
   token_created: boolean;
   token?: string;
 }
@@ -35,6 +70,56 @@ export interface SessionEvent {
   event_type: string;
   t_ms: number;
   payload?: Record<string, unknown>;
+}
+
+/** Стандартный базовый контракт итогов сессии с версионированием. */
+export interface BaseSessionSummary {
+  schema_version: string;
+  hitRate: number;
+  meanTrialTimeMs: number;
+  totalErrors: number;
+  totalTrials: number;
+  [key: string]: unknown;
+}
+
+/**
+ * Локальный сборщик телеметрии (0 сетевых запросов в рантайме).
+ * Накапливает события в памяти с монотонными таймингами performance.now().
+ */
+export class SessionEventCollector {
+  private events: SessionEvent[] = [];
+  private startPerf: number = 0;
+
+  start(): void {
+    this.events = [];
+    this.startPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  }
+
+  record(eventType: string, payload: Record<string, unknown> = {}, tMsOverride?: number): void {
+    const tMs =
+      tMsOverride !== undefined
+        ? tMsOverride
+        : Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - this.startPerf));
+    this.events.push({
+      event_type: eventType,
+      t_ms: tMs,
+      payload,
+    });
+  }
+
+  getEvents(): SessionEvent[] {
+    return [...this.events];
+  }
+
+  flush(): SessionEvent[] {
+    const copy = [...this.events];
+    this.events = [];
+    return copy;
+  }
+
+  count(): number {
+    return this.events.length;
+  }
 }
 
 /** Минимальный контракт отправки завершённой сессии (1 запрос на сессию). */

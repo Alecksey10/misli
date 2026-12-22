@@ -14,7 +14,12 @@
 | `docs/app_contract.md` | Полная спецификация минимального контракта и схемы БД | При создании сложного приложения или миграции БД |
 | `backend/contracts.py` | Zero-dependency контракты и валидаторы (`validate_app_manifest`, `validate_session_submission`) | При изменении формата данных |
 | `backend/apps_catalog.py` | Каталог метаданных всех приложений (`APPS_REGISTRY`) | При добавлении нового приложения (1 запись) |
-| `backend/main.py` | FastAPI + SQLite сервер (`bootstrap`, `sessions/submit`, legacy API, `user/stats`) | Только при изменении API или схемы БД |
+| `backend/main.py` | Тонкая сборка FastAPI (`lifespan`, CORS, exception handlers, `register_routers`) | Только при изменении сборки приложения |
+| `backend/routers/` | Class-based роутеры по доменам (`BootstrapRouter`, `AuthRouter`, `UserRouter`, `AppsRouter`, `SessionsRouter`) | При добавлении/изменении HTTP-ручек |
+| `backend/schemas/` | Изолированные Pydantic Request/Response схемы по доменам | При изменении контракта HTTP-запросов/ответов |
+| `backend/services/` | Бизнес-логика и транзакции по доменам (`AuthService`, `BootstrapService`, `UserService`, `SessionService`) | При изменении бизнес-логики |
+| `backend/repositories/` | SQLite-репозитории (`UserRepository`, `TokenRepository`, `SessionRepository`) | При изменении SQL-запросов |
+| `backend/core/` & `backend/db/` | Конфиг, безопасность, доменные ошибки, DI (`dependencies.py`), пул/миграции (`init_db`) | При изменении auth/инфраструктуры/DDL |
 | `backend/test_api.py` | Smoke-тесты FastAPI-эндпоинтов (работают на временной БД без `httpx`) | При правках бэкенда |
 | `frontend/src/api.ts` | HTTP-клиент с кэшем токена (`bootstrap()`, `submitSession()`, `apiGet`, `apiPost`) | При изменении транспорта |
 | `frontend/src/apps/contract.ts` | TypeScript-интерфейсы (`AppManifest`, `SessionEvent`, `SessionSubmission`, `AppRunnerProps`) | При написании нового `Runner.tsx` |
@@ -102,3 +107,13 @@ backend/.venv/bin/python backend/test_api.py
 # 3. Проверка типов и сборка фронтенда
 cd frontend && npm run build
 ```
+
+---
+
+## 7. Система пользователей и двойных токенов (Dual Opaque Tokens)
+
+- **Концепция:** два раздельных токена в SQLite без JWT и без лишних запросов на refresh.
+  - `full` (TTL 30 мин): полный доступ (`*`), используется для статистики, профиля, смены пароля и управления токенами.
+  - `test` (TTL 72 ч): ограниченный доступ (`bootstrap:read`, `sessions:submit`), используется для прохождения тестов без холостых запросов.
+  - `guest` (бессрочно): для анонимных посетителей с автосохранением результатов. При регистрации гость апгрейдится на месте без потери сессий (`POST /api/v1/auth/register`).
+- **Бюджет запросов:** 0 лишних запросов (`/auth/me` перед запросами не вызывается, кэш в `localStorage['cp_auth']`, проверка срока действия локальная).

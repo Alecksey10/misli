@@ -135,3 +135,14 @@ export const MyAppRunner: React.FC<AppRunnerProps> = ({ appManifest, onBack }) =
 2. **Добавление приложения:** прочитать `frontend/src/apps/_template/Runner.tsx` + `backend/apps_catalog.py` + `frontend/src/apps/registry.ts` (в 1 параллельном батче).
 3. **Правки:** записать новый `Runner.tsx`, пропатчить `apps_catalog.py` и `registry.ts` (и при желании `PROJECT_MAP.json`).
 4. **Проверка:** выполнить `python3 -m unittest discover -s tests -v` и `cd frontend && npm run build`.
+
+---
+
+## 8. Система пользователей и авторизации (Dual Tokens)
+
+- **Эндпоинты аутентификации:**
+  - `POST /api/v1/auth/register` (создание аккаунта или апгрейд гостя → пара `full` + `test`)
+  - `POST /api/v1/auth/login` (вход по логину и паролю → пара `full` + `test`)
+  - `POST /api/v1/auth/elevate` (продление `full`-токена по паролю без ввода логина)
+  - `POST /api/v1/auth/logout` (отзыв сессий по скоупу `current`, `pair`, `all`)
+- **Безопасность хранения:** пароли хэшируются через `scrypt`, токены хранятся в `auth_tokens` в виде SHA-256 хэшей.

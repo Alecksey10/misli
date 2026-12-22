@@ -1,49 +1,55 @@
 import React, { useRef, useState } from 'react';
 import { ArrowLeft, Play } from 'lucide-react';
 import { createClientSessionId, submitSession } from '../../api';
-import type { AppRunnerProps, SessionEvent } from '../contract';
+import {
+  SessionEventCollector,
+  type AppRunnerProps,
+  type BaseSessionSummary,
+} from '../contract';
+
+const SCHEMA_VERSION = '1.0.0';
 
 /**
  * Эталонный минимальный шаблон приложения Misli.
  *
  * Контракт:
  * - Во время прохождения: 0 сетевых запросов (вся логика и буфер в памяти).
+ * - Локальный сборщик SessionEventCollector автоматически считает миллисекунды.
+ * - summary снабжено schema_version для версионирования аналитики без DDL-миграций.
  * - При завершении: 1 запрос POST /api/v1/sessions/submit через submitSession().
  * - Запрещено импортировать соседние приложения из src/apps/<other>/.
  */
 export const TemplateAppRunner: React.FC<AppRunnerProps> = ({ appManifest, onBack }) => {
   const [phase, setPhase] = useState<'config' | 'playing' | 'summary'>('config');
-  const [summary, setSummary] = useState<Record<string, number> | null>(null);
+  const [summary, setSummary] = useState<BaseSessionSummary | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
 
   const sessionIdRef = useRef<string>('');
   const startedAtRef = useRef<string>('');
-  const startPerfRef = useRef<number>(0);
-  const eventsRef = useRef<SessionEvent[]>([]);
+  const collectorRef = useRef<SessionEventCollector>(new SessionEventCollector());
 
   const handleStart = () => {
     sessionIdRef.current = createClientSessionId();
     startedAtRef.current = new Date().toISOString();
-    startPerfRef.current = performance.now();
-    eventsRef.current = [
-      { event_type: 'session_started', t_ms: 0, payload: { mode: appManifest.modes[0]?.mode_id } },
-    ];
+    collectorRef.current.start();
+    collectorRef.current.record('session_started', {
+      mode: appManifest.modes[0]?.mode_id,
+      schema_version: SCHEMA_VERSION,
+    });
     setSyncError(null);
     setPhase('playing');
   };
 
   const handleFinish = async () => {
-    const durationMs = Math.round(performance.now() - startPerfRef.current);
-    eventsRef.current.push({
-      event_type: 'session_completed',
-      t_ms: durationMs,
-      payload: {},
-    });
+    collectorRef.current.record('session_completed', {});
 
-    const resultSummary = {
+    const resultSummary: BaseSessionSummary = {
+      schema_version: SCHEMA_VERSION,
       hitRate: 1.0,
-      meanTrialTimeMs: durationMs,
+      meanTrialTimeMs: 120,
       totalErrors: 0,
+      totalTrials: 1,
+      score: 1000,
     };
     setSummary(resultSummary);
     setPhase('summary');
@@ -53,7 +59,7 @@ export const TemplateAppRunner: React.FC<AppRunnerProps> = ({ appManifest, onBac
         app_id: appManifest.app_id,
         mode_id: appManifest.modes[0]?.mode_id ?? 'default',
         config: appManifest.default_config,
-        events: eventsRef.current,
+        events: collectorRef.current.flush(),
         summary: resultSummary,
         client_session_id: sessionIdRef.current,
         started_at: startedAtRef.current,

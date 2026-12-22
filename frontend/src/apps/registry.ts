@@ -4,6 +4,9 @@ import { SpatialKbdRunner } from './spatial-kbd-nav/Runner';
 import { ColorDiscriminationRunner } from './color-discrimination/Runner';
 import { GeometricKinematicsRunner } from './geometric-kinematics/Runner';
 import { CenterOfMassRunner } from './center-of-mass/Runner';
+import { ReactionSpeedRunner } from './reaction-speed/Runner';
+import { PatternGeneratorRunner } from './pattern-generator/Runner';
+import { FunctionMemoryRunner } from './function-memory/Runner';
 
 /**
  * Реестр реализованных приложений (frontend).
@@ -18,4 +21,7 @@ export const APP_RUNNERS: Record<string, ComponentType<AppRunnerProps>> = {
   'color-discrimination': ColorDiscriminationRunner,
   'geometric-kinematics': GeometricKinematicsRunner,
   'center-of-mass': CenterOfMassRunner,
+  'reaction-speed': ReactionSpeedRunner,
+  'pattern-generator': PatternGeneratorRunner,
+  'function-memory': FunctionMemoryRunner,
 };

@@ -26,6 +26,12 @@
     "cognitive_apps_arch": "docs/cognitive_apps_architecture.md",
     "human_readme": "README.md",
     "backend_app": "backend/main.py",
+    "backend_routers": "backend/routers/__init__.py",
+    "backend_schemas": "backend/schemas/__init__.py",
+    "backend_services": "backend/services/__init__.py",
+    "backend_repositories": "backend/repositories/__init__.py",
+    "backend_core": "backend/core/__init__.py",
+    "backend_db": "backend/db/__init__.py",
     "apps_catalog": "backend/apps_catalog.py",
     "backend_contracts": "backend/contracts.py",
     "frontend_api": "frontend/src/api.ts",
@@ -69,6 +75,14 @@
       "POST /api/v1/sessions": "Start active session",
       "POST /api/v1/sessions/{session_id}/events:batch": "Append event batch",
       "POST /api/v1/sessions/{session_id}/complete": "Mark session completed with summary"
+    },
+    "auth": {
+      "POST /api/v1/auth/register": "Register account or upgrade guest -> {user, tokens: {full, test}, completed_sessions_count}",
+      "POST /api/v1/auth/login": "Login with username & password -> {user, tokens: {full, test}, completed_sessions_count}",
+      "POST /api/v1/auth/elevate": "Elevate test token to new full token using password -> {user, tokens: {full, test?}}",
+      "POST /api/v1/auth/logout": "Revoke tokens by scope ('current', 'pair', 'all')",
+      "GET /api/v1/auth/tokens": "List active tokens (requires full access)",
+      "DELETE /api/v1/auth/tokens/{token_id}": "Revoke specific token (requires full access)"
     }
   },
   "storage": {
@@ -76,12 +90,15 @@
     "tables": {
       "users": "id PK, username UNIQUE, display_name, api_token, is_guest, created_at",
       "sessions": "id PK, user_id, app_id, mode_id, config_json, status, summary_json, started_at, finished_at",
-      "session_events": "id PK AUTOINCREMENT, session_id, event_type, payload_json, t_ms, created_at"
+      "session_events": "id PK AUTOINCREMENT, session_id, event_type, payload_json, t_ms, created_at",
+      "auth_tokens": "token_hash PK, id UNIQUE, pair_id, user_id, kind, scopes_json, label, expires_at, revoked_at, created_at"
     },
     "indexes": [
-      "idx_users_api_token ON users(api_token)",
       "idx_sessions_user_status_finished ON sessions(user_id, status, finished_at DESC)",
-      "idx_session_events_session ON session_events(session_id)"
+      "idx_session_events_session ON session_events(session_id)",
+      "idx_auth_tokens_user_kind ON auth_tokens(user_id, kind)",
+      "idx_auth_tokens_pair ON auth_tokens(pair_id)",
+      "idx_auth_tokens_expires ON auth_tokens(expires_at)"
     ],
     "new_app_ddl_changes_required": false
   },
@@ -112,13 +129,22 @@
         "runner": "frontend/src/apps/center-of-mass/Runner.tsx",
         "status": "active",
         "description": "Polygon centroid and needle balance physics test"
+      },
+      "reaction-speed": {
+        "runner": "frontend/src/apps/reaction-speed/Runner.tsx",
+        "status": "active",
+        "description": "Choice reaction time and inhibitory control test"
+      },
+      "function-memory": {
+        "runner": "frontend/src/apps/function-memory/Runner.tsx",
+        "status": "active",
+        "description": "Visual working memory test for function graph recall, continuation, and recognition (metrics-only server payload)"
       }
     },
     "catalog_placeholders": [
       "language-context",
       "visual-scene-analysis",
       "working-memory",
-      "reaction-speed",
       "logic-patterns"
     ]
   },

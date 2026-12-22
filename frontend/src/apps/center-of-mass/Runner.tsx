@@ -77,7 +77,8 @@ function calculateCenterOfMass(body: PhysicsBody): Point2D {
   };
 }
 
-// 8 diverse and cognitively challenging physical bodies
+const SCHEMA_VERSION = '1.0.0';
+
 const PHYSICS_BODIES: PhysicsBody[] = [
   {
     id: 'triangle',
@@ -263,6 +264,8 @@ export const CenterOfMassRunner: React.FC<AppRunnerProps> = ({ appManifest, onBa
   const currentBody = PHYSICS_BODIES[currentTrialIdx] || PHYSICS_BODIES[0];
   const trueCenter = calculateCenterOfMass(currentBody);
 
+  const [activeBodies, setActiveBodies] = useState<PhysicsBody[]>([]);
+
   const startSession = () => {
     clientSessionIdRef.current = createClientSessionId();
     startedAtRef.current = new Date().toISOString();
@@ -270,14 +273,22 @@ export const CenterOfMassRunner: React.FC<AppRunnerProps> = ({ appManifest, onBa
     setTrialHistory([]);
     setFinalSummary(null);
     setPhase('playing');
-    initTrial(0);
+    
+    // Select 4 random unique bodies
+    const shuffled = [...PHYSICS_BODIES].sort(() => 0.5 - Math.random());
+    const selected = shuffled.slice(0, 4);
+    setActiveBodies(selected);
+    initTrial(0, selected);
   };
 
-  const initTrial = (idx: number) => {
-    if (idx >= PHYSICS_BODIES.length) {
-      finishGame([...trialHistory]);
+  const initTrial = (idx: number, bodies: PhysicsBody[]) => {
+    if (idx >= bodies.length) {
+      finishGame([...trialHistory], bodies.length);
       return;
     }
+    const currentBody = bodies[idx];
+    const trueCenter = calculateCenterOfMass(currentBody);
+
     setCurrentTrialIdx(idx);
     setIsSimulating(false);
     setSimulationRevealed(false);
@@ -294,7 +305,7 @@ export const CenterOfMassRunner: React.FC<AppRunnerProps> = ({ appManifest, onBa
       t_ms: 0,
       payload: {
         trial_index: idx,
-        body_id: PHYSICS_BODIES[idx].id,
+        body_id: currentBody.id,
         true_cx: trueCenter.x,
         true_cy: trueCenter.y,
       },
@@ -478,7 +489,8 @@ export const CenterOfMassRunner: React.FC<AppRunnerProps> = ({ appManifest, onBa
 
     // Direction of torque: if true center is to the right (dx > 0), body rotates clockwise (+angle)
     const torqueDir = dx >= 0 ? 1 : -1;
-    const torqueMagnitude = Math.min(0.04, Math.max(0.005, Math.abs(dx) * 0.0006));
+    // Усилена физика опрокидывания
+    const torqueMagnitude = Math.min(0.08, Math.max(0.015, Math.abs(dx) * 0.0012));
 
     const animate = () => {
       frame++;
@@ -547,14 +559,14 @@ export const CenterOfMassRunner: React.FC<AppRunnerProps> = ({ appManifest, onBa
   };
 
   const handleNext = () => {
-    if (currentTrialIdx + 1 >= PHYSICS_BODIES.length) {
-      finishGame(trialHistory);
+    if (currentTrialIdx + 1 >= activeBodies.length) {
+      finishGame(trialHistory, activeBodies.length);
     } else {
-      initTrial(currentTrialIdx + 1);
+      initTrial(currentTrialIdx + 1, activeBodies);
     }
   };
 
-  const finishGame = async (history: any[]) => {
+  const finishGame = async (history: any[], totalBodies: number) => {
     setPhase('summary');
     const total = history.length || 1;
     const balancedCount = history.filter(h => h.balanced).length;
@@ -566,6 +578,7 @@ export const CenterOfMassRunner: React.FC<AppRunnerProps> = ({ appManifest, onBa
     const physicsScore = Math.max(0, Math.round(1000 - meanDistPx * 12));
 
     const summary = {
+      schema_version: SCHEMA_VERSION,
       hitRate,
       balancedCount,
       meanDistanceErrorPx: meanDistPx,
@@ -583,7 +596,7 @@ export const CenterOfMassRunner: React.FC<AppRunnerProps> = ({ appManifest, onBa
       await submitSession({
         app_id: appManifest.app_id,
         mode_id: 'polygon-centroid-balance',
-        config: { bodies_count: PHYSICS_BODIES.length },
+        config: { bodies_count: totalBodies },
         events,
         summary,
         client_session_id: clientSessionIdRef.current || undefined,

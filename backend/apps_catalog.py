@@ -116,6 +116,36 @@ APPS_REGISTRY: List[Dict[str, Any]] = [
         "modes": [{"mode_id": "matrix_series", "title": "Матрицы"}],
         "default_config": {"question_count": 8},
     },
+    {
+        "app_id": "function-memory",
+        "title": "Память на функции",
+        "version": "2.0.0",
+        "category": "memory",
+        "category_title": "4. Проверка памяти",
+        "description": "Запомните график функции (синусоиды, полиномы, гармоники, ломаные, гауссианы, затухающие колебания) и воспроизведите его по памяти, достройте скрытую часть или узнайте среди 4 вариантов. На сервере сохраняются только итоговые метрики без координат кривых.",
+        "modes": [
+            {"mode_id": "memory-draw", "title": "Воспроизведение по памяти"},
+            {"mode_id": "continuation", "title": "Дорисовывание графика"},
+            {"mode_id": "recognition", "title": "Узнавание (4 варианта)"},
+        ],
+        "default_config": {
+            "mode_id": "memory-draw",
+            "difficulty": "medium",
+            "trial_count": 5,
+            "show_duration_sec": 4,
+            "delay_sec": 0,
+        },
+    },
+    {
+        "app_id": "pattern-generator",
+        "title": "Генератор паттернов",
+        "version": "0.1.0",
+        "category": "creative",
+        "category_title": "8. Креативность и генерация",
+        "description": "Инструмент для генерации и визуализации различных паттернов.",
+        "modes": [{"mode_id": "standard", "title": "Стандартный режим"}],
+        "default_config": {"complexity": "normal"},
+    },
 ]
 
 APPS_BY_ID: Dict[str, Dict[str, Any]] = {app["app_id"]: app for app in APPS_REGISTRY}
