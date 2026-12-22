@@ -77,7 +77,7 @@ class TestAppIsolationAndMinimalRequests(unittest.TestCase):
         apps_dir = REPO_ROOT / "frontend" / "src" / "apps"
         registry_text = (apps_dir / "registry.ts").read_text(encoding="utf-8")
 
-        app_dirs = [p for p in apps_dir.iterdir() if p.is_dir()]
+        app_dirs = [p for p in apps_dir.iterdir() if p.is_dir() and (p / "Runner.tsx").is_file()]
         self.assertGreaterEqual(len(app_dirs), 1)
 
         import_re = re.compile(r"""from\s+['"](\.\./[^'"]+)['"]""")

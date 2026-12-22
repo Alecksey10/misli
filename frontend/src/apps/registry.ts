@@ -7,6 +7,7 @@ import { CenterOfMassRunner } from './center-of-mass/Runner';
 import { ReactionSpeedRunner } from './reaction-speed/Runner';
 import { PatternGeneratorRunner } from './pattern-generator/Runner';
 import { FunctionMemoryRunner } from './function-memory/Runner';
+import { ContourClosureRunner } from './contour-closure/Runner';
 
 /**
  * Реестр реализованных приложений (frontend).
@@ -24,4 +25,5 @@ export const APP_RUNNERS: Record<string, ComponentType<AppRunnerProps>> = {
   'reaction-speed': ReactionSpeedRunner,
   'pattern-generator': PatternGeneratorRunner,
   'function-memory': FunctionMemoryRunner,
+  'contour-closure': ContourClosureRunner,
 };
