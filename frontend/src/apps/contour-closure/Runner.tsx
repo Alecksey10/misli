@@ -1,21 +1,122 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { ArrowLeft, Play, RotateCcw, ZoomIn, ZoomOut, SkipForward, CheckCircle2, Award, Clock } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Award,
+  CheckCircle2,
+  Clock,
+  Eraser,
+  Flag,
+  Maximize2,
+  Play,
+  RotateCcw,
+  SkipForward,
+  Undo2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { createClientSessionId, submitSession } from '../../api';
 import { SessionEventCollector, type AppRunnerProps } from '../contract';
-import { generateTestItems, type TestItem, type Point } from './generator';
-import { calculateTrialMetrics } from './math';
+import { renderExecutionCanvas, renderRevealCanvas } from './canvas';
+import {
+  CANVAS_CENTER,
+  CANVAS_HEIGHT,
+  CANVAS_WIDTH,
+  ITEM_KIND_LABELS,
+  generateTestItems,
+  type ItemKind,
+  type Point,
+  type TestItem,
+} from './generator';
+import {
+  OVERDRAW_TOLERANCE_RATIO,
+  aggregateSessionMetrics,
+  calculateTrialMetrics,
+  type TrialRecord,
+} from './math';
+
+const SCHEMA_VERSION = '2.0.0';
+const TRIAL_COUNT_OPTIONS = [4, 6, 8, 12] as const;
+const TIME_LIMIT_OPTIONS = [30, 45, 60, 90, 120] as const;
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 3.5;
+
+const MODE_DESCRIPTIONS: Record<string, string> = {
+  standard: 'Чередование всех типов фигур и графиков функций с плавающим скрытым фрагментом.',
+  'symmetric-shapes': 'Круг, эллипс, квадрат, многоугольник, цветок (розетка) и звезда.',
+  'function-graphs': 'Рандомизированные синусоиды, косинусоиды и полиномы 2–4 степеней.',
+  'timed-challenge': 'Смешанная серия фигур и графиков с ограничением времени.',
+};
+
+interface RevealCanvasProps {
+  record: TrialRecord;
+  focusOnGap: boolean;
+  className?: string;
+}
+
+const RevealCanvas: React.FC<RevealCanvasProps> = ({ record, focusOnGap, className }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    renderRevealCanvas(ctx, {
+      type: record.item.type,
+      visibleSegments: record.item.visibleSegments,
+      hiddenSegment: record.item.hiddenSegment,
+      anchors: record.item.anchors,
+      userStrokes: record.userStrokes,
+      graphMeta: record.item.graphMeta,
+      focusOnGap,
+    });
+  }, [record, focusOnGap]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={CANVAS_WIDTH}
+      height={CANVAS_HEIGHT}
+      className={className ?? 'block w-full h-auto'}
+    />
+  );
+};
+
+const accuracyColorClass = (accuracy: number): string => {
+  if (accuracy >= 80) return 'text-emerald-400';
+  if (accuracy >= 50) return 'text-amber-400';
+  return 'text-rose-400';
+};
+
+const accuracyBadgeClass = (accuracy: number): string => {
+  if (accuracy >= 80) return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+  if (accuracy >= 50) return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+  return 'bg-rose-500/15 text-rose-300 border-rose-500/30';
+};
 
 export const ContourClosureRunner: React.FC<AppRunnerProps> = ({ appManifest, onBack }) => {
-  // Stages: 'select-mode' | 'executing' | 'summary'
-  const [stage, setStage] = useState<'select-mode' | 'executing' | 'summary'>('select-mode');
-  const [selectedModeId, setSelectedModeId] = useState<string>('standard');
-  const [isTimed, setIsTimed] = useState<boolean>(false);
-  const [timeLimitSec, setTimeLimitSec] = useState<number>(45);
+  const defaultTrials =
+    typeof appManifest.default_config?.trials_count === 'number'
+      ? appManifest.default_config.trials_count
+      : 8;
+  const defaultTimed = Boolean(appManifest.default_config?.is_timed);
+  const defaultTimeLimit =
+    typeof appManifest.default_config?.time_limit_sec === 'number'
+      ? appManifest.default_config.time_limit_sec
+      : 60;
 
-  // Execution state
+  // Three-stage lifecycle: 'select-mode' | 'executing' | 'summary'
+  const [stage, setStage] = useState<'select-mode' | 'executing' | 'summary'>('select-mode');
+  const [selectedModeId, setSelectedModeId] = useState<string>(appManifest.modes[0]?.mode_id ?? 'standard');
+  const [trialCount, setTrialCount] = useState<number>(defaultTrials);
+  const [isTimed, setIsTimed] = useState<boolean>(defaultTimed);
+  const [timeLimitSec, setTimeLimitSec] = useState<number>(defaultTimeLimit);
+
+  // Active execution state
   const [items, setItems] = useState<TestItem[]>([]);
   const [currentIndex, setCurrentIndex] = useState<number>(0);
-  const [strokes, setStrokes] = useState<Point[][]>([[]]);
+  const [strokes, setStrokes] = useState<Point[][]>([]);
   const [isDrawing, setIsDrawing] = useState<boolean>(false);
 
   // Zoom & Pan state
@@ -24,421 +125,1084 @@ export const ContourClosureRunner: React.FC<AppRunnerProps> = ({ appManifest, on
   const [isPanning, setIsPanning] = useState<boolean>(false);
   const panStartRef = useRef<Point>({ x: 0, y: 0 });
 
-  // Timer & Metrics state
-  const [timeLeft, setTimeLeft] = useState<number>(45);
-  const startTimeRef = useRef<number>(Date.now());
-  const trialStartTimeRef = useRef<number>(Date.now());
-  const trialResultsRef = useRef<any[]>([]);
-  const eventCollectorRef = useRef<SessionEventCollector>(new SessionEventCollector());
+  // Timer & session results
+  const [timeLeft, setTimeLeft] = useState<number>(defaultTimeLimit);
+  const [results, setResults] = useState<TrialRecord[]>([]);
+  const [submitState, setSubmitState] = useState<'idle' | 'submitting' | 'saved' | 'error'>('idle');
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
+  // Summary UI state
+  const [focusOnGap, setFocusOnGap] = useState<boolean>(false);
+  const [expandedTrialIndex, setExpandedTrialIndex] = useState<number | null>(null);
+
+  // Refs for low-overhead runtime buffering and stale-closure-safe finalization
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const startTimeRef = useRef<number>(0);
+  const trialStartTimeRef = useRef<number>(0);
+  const deadlineMsRef = useRef<number>(0);
+  const trialResultsRef = useRef<TrialRecord[]>([]);
+  const eventCollectorRef = useRef<SessionEventCollector>(new SessionEventCollector());
+  const submittedRef = useRef<boolean>(false);
+  const itemsRef = useRef<TestItem[]>([]);
+  const currentIndexRef = useRef<number>(0);
+  const strokesRef = useRef<Point[][]>([]);
+  const zoomRef = useRef<number>(1);
+  const panRef = useRef<Point>({ x: 0, y: 0 });
+  const activePointerIdRef = useRef<number | null>(null);
 
-  // Start Session
-  const handleStartSession = (modeId: string, timed: boolean) => {
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
+  useEffect(() => {
+    currentIndexRef.current = currentIndex;
+  }, [currentIndex]);
+  useEffect(() => {
+    strokesRef.current = strokes;
+  }, [strokes]);
+  useEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
+  useEffect(() => {
+    panRef.current = pan;
+  }, [pan]);
+
+  const buildTrialRecord = useCallback(
+    (item: TestItem, trialIndex: number, rawStrokes: Point[][], skipped: boolean, timedOut: boolean): TrialRecord => {
+      const durationMs = Math.max(0, Date.now() - trialStartTimeRef.current);
+      const cleanStrokes = rawStrokes.filter(s => s.length > 0);
+      const metrics = skipped
+        ? calculateTrialMetrics([], item.hiddenSegment, durationMs)
+        : calculateTrialMetrics(cleanStrokes, item.hiddenSegment, durationMs);
+
+      return {
+        trialIndex,
+        item,
+        userStrokes: skipped ? [] : cleanStrokes,
+        skipped,
+        timedOut,
+        ...metrics,
+      };
+    },
+    []
+  );
+
+  const finalizeAndSubmit = useCallback(
+    (finalRecords: TrialRecord[], reason: 'completed' | 'early_finish' | 'timeout') => {
+      if (submittedRef.current) return;
+      submittedRef.current = true;
+
+      trialResultsRef.current = finalRecords;
+      setResults(finalRecords);
+      setIsDrawing(false);
+      setIsPanning(false);
+      setFocusOnGap(false);
+      setExpandedTrialIndex(null);
+      setStage('summary');
+
+      const agg = aggregateSessionMetrics(finalRecords);
+      eventCollectorRef.current.record('session_summary', {
+        reason,
+        totalTrials: agg.totalTrials,
+        completedTrials: agg.completedTrials,
+        skippedTrials: agg.skippedTrials,
+        timedOutTrials: agg.timedOutTrials,
+        meanAccuracy: agg.meanAccuracy,
+        meanErrorPx: agg.meanErrorPx,
+        meanJitter: agg.meanJitter,
+      });
+
+      setSubmitState('submitting');
+      setSubmitError(null);
+
+      submitSession({
+        app_id: appManifest.app_id,
+        mode_id: selectedModeId,
+        config: {
+          trial_count: trialCount,
+          is_timed: isTimed,
+          time_limit_sec: isTimed ? timeLimitSec : null,
+          finish_reason: reason,
+        },
+        events: eventCollectorRef.current.getEvents(),
+        summary: {
+          schema_version: SCHEMA_VERSION,
+          hitRate: agg.hitRate,
+          meanTrialTimeMs: agg.meanTrialTimeMs,
+          totalErrors: agg.totalErrors,
+          totalTrials: agg.totalTrials,
+          completedTrials: agg.completedTrials,
+          skippedTrials: agg.skippedTrials,
+          timedOutTrials: agg.timedOutTrials,
+          meanAccuracy: agg.meanAccuracy,
+          meanErrorPx: agg.meanErrorPx,
+          meanCoverage: agg.meanCoverage,
+          meanJitter: agg.meanJitter,
+          meanOcclusionRatio: agg.meanOcclusionRatio,
+          byKind: agg.byKind,
+        },
+        client_session_id: createClientSessionId(),
+        started_at: new Date(startTimeRef.current || Date.now()).toISOString(),
+        finished_at: new Date().toISOString(),
+      })
+        .then(() => {
+          setSubmitState('saved');
+        })
+        .catch(err => {
+          console.error('Failed to submit contour-closure session:', err);
+          setSubmitState('error');
+          setSubmitError(err?.message ?? 'Не удалось сохранить результаты на сервере.');
+        });
+    },
+    [appManifest.app_id, isTimed, selectedModeId, timeLimitSec, trialCount]
+  );
+
+  const handleSelectMode = (modeId: string) => {
     setSelectedModeId(modeId);
-    setIsTimed(timed);
-    const count = 6;
-    const generated = generateTestItems(count, modeId);
-    setItems(generated);
-    setCurrentIndex(0);
-    trialResultsRef.current = [];
-    eventCollectorRef.current.start();
-    eventCollectorRef.current.record('session_start', { modeId, timed });
-
-    startTimeRef.current = Date.now();
-    trialStartTimeRef.current = Date.now();
-    setStage('executing');
-    if (timed) {
-      setTimeLeft(timeLimitSec);
+    if (modeId === 'timed-challenge') {
+      setIsTimed(true);
     }
   };
 
-  // Timer Effect
-  useEffect(() => {
-    if (stage !== 'executing' || !isTimed) return;
-    const timer = setInterval(() => {
-      setTimeLeft(prev => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          handleFinishTestDueToTime();
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [stage, isTimed, currentIndex]);
+  const handleStartSession = () => {
+    const generated = generateTestItems(trialCount, selectedModeId);
+    submittedRef.current = false;
+    trialResultsRef.current = [];
+    itemsRef.current = generated;
+    currentIndexRef.current = 0;
+    strokesRef.current = [];
 
-  const handleFinishTestDueToTime = () => {
-    finalizeAndSubmit();
+    setItems(generated);
+    setResults([]);
+    setCurrentIndex(0);
+    setStrokes([]);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setSubmitState('idle');
+    setSubmitError(null);
+    setExpandedTrialIndex(null);
+
+    eventCollectorRef.current.start();
+    eventCollectorRef.current.record('session_start', {
+      modeId: selectedModeId,
+      trialCount: generated.length,
+      isTimed,
+      timeLimitSec: isTimed ? timeLimitSec : null,
+    });
+
+    const now = Date.now();
+    startTimeRef.current = now;
+    trialStartTimeRef.current = now;
+    deadlineMsRef.current = now + timeLimitSec * 1000;
+    setTimeLeft(timeLimitSec);
+    setStage('executing');
   };
 
-  // Canvas Drawing Handlers
-  const getCanvasPoint = (e: React.MouseEvent<HTMLCanvasElement>): Point => {
+  // Global countdown timer for timed sessions (deadline-based, StrictMode-safe)
+  useEffect(() => {
+    if (stage !== 'executing' || !isTimed) return;
+
+    const interval = window.setInterval(() => {
+      const remainingMs = deadlineMsRef.current - Date.now();
+      const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
+      setTimeLeft(remainingSec);
+
+      if (remainingMs <= 0) {
+        window.clearInterval(interval);
+        if (submittedRef.current) return;
+        const idx = currentIndexRef.current;
+        const activeItem = itemsRef.current[idx];
+        const updated = [...trialResultsRef.current];
+        if (activeItem) {
+          const record = buildTrialRecord(activeItem, idx, strokesRef.current, false, true);
+          updated.push(record);
+          eventCollectorRef.current.record('trial_timeout', {
+            trialIndex: idx,
+            itemId: activeItem.id,
+            accuracy: record.accuracy,
+            symmetricErrorPx: record.symmetricErrorPx,
+            occlusionRatio: Number(activeItem.occlusionRatio.toFixed(3)),
+          });
+        }
+        finalizeAndSubmit(updated, 'timeout');
+      }
+    }, 250);
+
+    return () => window.clearInterval(interval);
+  }, [stage, isTimed, buildTrialRecord, finalizeAndSubmit]);
+
+  // Escape closes expanded reveal modal in summary
+  useEffect(() => {
+    if (stage !== 'summary' || expandedTrialIndex === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpandedTrialIndex(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [stage, expandedTrialIndex]);
+
+  // Undo shortcut (Ctrl+Z / Cmd+Z) during execution
+  const handleUndo = useCallback(() => {
+    setStrokes(prev => (prev.length > 0 ? prev.slice(0, -1) : prev));
+    eventCollectorRef.current.record('undo', { trialIndex: currentIndexRef.current });
+  }, []);
+
+  const handleClear = useCallback(() => {
+    setStrokes([]);
+    eventCollectorRef.current.record('clear', { trialIndex: currentIndexRef.current });
+  }, []);
+
+  useEffect(() => {
+    if (stage !== 'executing') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        handleUndo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [stage, handleUndo]);
+
+  // Wheel zoom centered at pointer position
+  useEffect(() => {
+    if (stage !== 'executing') return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const scaleX = CANVAS_WIDTH / rect.width;
+      const scaleY = CANVAS_HEIGHT / rect.height;
+      const canvasX = (e.clientX - rect.left) * scaleX;
+      const canvasY = (e.clientY - rect.top) * scaleY;
+
+      const oldZoom = zoomRef.current;
+      const oldPan = panRef.current;
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number((oldZoom * factor).toFixed(3))));
+
+      if (nextZoom === oldZoom) return;
+
+      const worldX = (canvasX - CANVAS_WIDTH / 2 - oldPan.x) / oldZoom + CANVAS_CENTER.x;
+      const worldY = (canvasY - CANVAS_HEIGHT / 2 - oldPan.y) / oldZoom + CANVAS_CENTER.y;
+
+      const nextPan =
+        nextZoom === MIN_ZOOM
+          ? { x: 0, y: 0 }
+          : {
+              x: canvasX - CANVAS_WIDTH / 2 - (worldX - CANVAS_CENTER.x) * nextZoom,
+              y: canvasY - CANVAS_HEIGHT / 2 - (worldY - CANVAS_CENTER.y) * nextZoom,
+            };
+
+      setZoom(nextZoom);
+      setPan(nextPan);
+    };
+
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
+  }, [stage]);
+
+  // Coordinate mapping accounting for responsive CSS canvas size, zoom, and pan
+  const getWorldPoint = (clientX: number, clientY: number): Point => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const rect = canvas.getBoundingClientRect();
-    const clientX = e.clientX - rect.left;
-    const clientY = e.clientY - rect.top;
-    // Account for zoom and pan
-    const x = (clientX - rect.width / 2 - pan.x) / zoom + 400;
-    const y = (clientY - rect.height / 2 - pan.y) / zoom + 250;
-    return { x, y };
+    const scaleX = rect.width > 0 ? CANVAS_WIDTH / rect.width : 1;
+    const scaleY = rect.height > 0 ? CANVAS_HEIGHT / rect.height : 1;
+    const cx = (clientX - rect.left) * scaleX;
+    const cy = (clientY - rect.top) * scaleY;
+    return {
+      x: (cx - CANVAS_WIDTH / 2 - panRef.current.x) / zoomRef.current + CANVAS_CENTER.x,
+      y: (cy - CANVAS_HEIGHT / 2 - panRef.current.y) / zoomRef.current + CANVAS_CENTER.y,
+    };
   };
 
-  const startDrawing = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.setPointerCapture(e.pointerId);
+    activePointerIdRef.current = e.pointerId;
+
     if (e.button === 1 || e.shiftKey) {
       setIsPanning(true);
-      panStartRef.current = { x: e.clientX - pan.x, y: e.clientY - pan.y };
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = rect.width > 0 ? CANVAS_WIDTH / rect.width : 1;
+      const scaleY = rect.height > 0 ? CANVAS_HEIGHT / rect.height : 1;
+      panStartRef.current = {
+        x: e.clientX * scaleX - panRef.current.x,
+        y: e.clientY * scaleY - panRef.current.y,
+      };
       return;
     }
+
+    if (e.button !== 0) return;
+
+    const pt = getWorldPoint(e.clientX, e.clientY);
     setIsDrawing(true);
-    const pt = getCanvasPoint(e);
     setStrokes(prev => [...prev, [pt]]);
-    eventCollectorRef.current.record('stroke_start', { trialIndex: currentIndex, point: pt });
+    eventCollectorRef.current.record('stroke_start', {
+      trialIndex: currentIndexRef.current,
+      x: Math.round(pt.x),
+      y: Math.round(pt.y),
+    });
   };
 
-  const draw = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (activePointerIdRef.current !== e.pointerId) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
     if (isPanning) {
-      setPan({ x: e.clientX - panStartRef.current.x, y: e.clientY - panStartRef.current.y });
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = rect.width > 0 ? CANVAS_WIDTH / rect.width : 1;
+      const scaleY = rect.height > 0 ? CANVAS_HEIGHT / rect.height : 1;
+      setPan({
+        x: e.clientX * scaleX - panStartRef.current.x,
+        y: e.clientY * scaleY - panStartRef.current.y,
+      });
       return;
     }
+
     if (!isDrawing) return;
-    const pt = getCanvasPoint(e);
+
+    const pt = getWorldPoint(e.clientX, e.clientY);
     setStrokes(prev => {
-      const updated = [...prev];
-      const currentStroke = [...updated[updated.length - 1], pt];
-      updated[updated.length - 1] = currentStroke;
+      if (prev.length === 0) return [[pt]];
+      const last = prev[prev.length - 1];
+      const prevPt = last[last.length - 1];
+      if (prevPt && Math.hypot(pt.x - prevPt.x, pt.y - prevPt.y) < 1.5) {
+        return prev;
+      }
+      const updated = prev.slice();
+      updated[updated.length - 1] = [...last, pt];
       return updated;
     });
   };
 
-  const stopDrawing = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (activePointerIdRef.current === e.pointerId) {
+      const canvas = canvasRef.current;
+      if (canvas && canvas.hasPointerCapture(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
+      }
+      activePointerIdRef.current = null;
+    }
+
     if (isPanning) {
       setIsPanning(false);
       return;
     }
+
     if (isDrawing) {
       setIsDrawing(false);
-      eventCollectorRef.current.record('stroke_end', { trialIndex: currentIndex, strokesCount: strokes.length });
+      eventCollectorRef.current.record('stroke_end', {
+        trialIndex: currentIndexRef.current,
+        strokesCount: strokesRef.current.length,
+      });
     }
   };
 
-  // Runtime Controls
-  const handleUndo = () => {
-    setStrokes(prev => (prev.length > 1 ? prev.slice(0, prev.length - 1) : [[]]));
-    eventCollectorRef.current.record('undo', { trialIndex: currentIndex });
-  };
-
-  const handleSkip = () => {
-    recordCurrentTrial(true);
-    advanceOrFinish();
-  };
-
-  const recordCurrentTrial = (skipped = false) => {
-    const item = items[currentIndex];
-    const duration = Date.now() - trialStartTimeRef.current;
-    const flatStrokes = strokes.flat();
-    const metrics = skipped
-      ? { errorScore: 200, accuracy: 0, jitter: 0, userStrokeLength: 0, trueLength: 100, durationMs: duration }
-      : calculateTrialMetrics(flatStrokes, item.hiddenSegment, item.fullPath, duration);
-
-    trialResultsRef.current.push({
-      trialIndex: currentIndex,
+  const commitCurrentTrial = (skipped: boolean): TrialRecord[] => {
+    const item = itemsRef.current[currentIndexRef.current];
+    if (!item) return trialResultsRef.current;
+    const record = buildTrialRecord(item, currentIndexRef.current, strokesRef.current, skipped, false);
+    const updated = [...trialResultsRef.current, record];
+    trialResultsRef.current = updated;
+    eventCollectorRef.current.record('trial_complete', {
+      trialIndex: record.trialIndex,
       itemId: item.id,
+      kind: item.kind,
       skipped,
-      ...metrics,
+      occlusionRatio: Number(item.occlusionRatio.toFixed(3)),
+      accuracy: record.accuracy,
+      symmetricErrorPx: record.symmetricErrorPx,
+      coverage: record.coverage,
+      lengthRatio: record.lengthRatio,
+      jitter: record.jitter,
+      durationMs: record.durationMs,
     });
-    eventCollectorRef.current.record('trial_complete', { trialIndex: currentIndex, skipped, ...metrics });
+    return updated;
   };
 
-  const advanceOrFinish = () => {
-    if (currentIndex + 1 < items.length) {
+  const advanceOrFinish = (updatedRecords: TrialRecord[]) => {
+    if (currentIndexRef.current + 1 < itemsRef.current.length) {
       setCurrentIndex(prev => prev + 1);
-      setStrokes([[]]);
+      setStrokes([]);
       setZoom(1);
       setPan({ x: 0, y: 0 });
       trialStartTimeRef.current = Date.now();
     } else {
-      finalizeAndSubmit();
+      finalizeAndSubmit(updatedRecords, 'completed');
     }
   };
 
+  const handleSkip = () => {
+    const updated = commitCurrentTrial(true);
+    advanceOrFinish(updated);
+  };
+
   const handleNextTrial = () => {
-    recordCurrentTrial(false);
-    advanceOrFinish();
+    const updated = commitCurrentTrial(false);
+    advanceOrFinish(updated);
   };
 
-  const finalizeAndSubmit = () => {
-    setStage('summary');
-    eventCollectorRef.current.record('session_summary', { totalTrials: trialResultsRef.current.length });
-    
-    const results = trialResultsRef.current;
-    const meanAccuracy = results.length ? results.reduce((acc, r) => acc + r.accuracy, 0) / results.length : 0;
-    const meanJitter = results.length ? results.reduce((acc, r) => acc + r.jitter, 0) / results.length : 0;
-    const meanDuration = results.length ? results.reduce((acc, r) => acc + r.durationMs, 0) / results.length : 0;
-
-    submitSession({
-      app_id: appManifest.app_id,
-      mode_id: selectedModeId,
-      config: { isTimed, timeLimitSec },
-      events: eventCollectorRef.current.getEvents(),
-      summary: {
-        hitRate: Number((meanAccuracy / 100).toFixed(2)),
-        meanTrialTimeMs: Math.round(meanDuration),
-        totalErrors: results.filter(r => r.errorScore > 50).length,
-        meanJitter: Number(meanJitter.toFixed(3)),
-      },
-      client_session_id: createClientSessionId(),
-      started_at: new Date(startTimeRef.current || Date.now()).toISOString(),
-      finished_at: new Date().toISOString(),
-    }).catch(err => console.error('Failed to submit session:', err));
+  const handleFinishEarly = () => {
+    const hasCurrentStroke = strokesRef.current.some(s => s.length > 0);
+    const finalRecords = hasCurrentStroke
+      ? commitCurrentTrial(false)
+      : trialResultsRef.current;
+    finalizeAndSubmit(finalRecords, 'early_finish');
   };
 
-  // Render Canvas effect
+  const handleResetView = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  // Render active execution canvas (ONLY visibleSegments + anchors + user strokes)
   useEffect(() => {
     if (stage !== 'executing') return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-
     const item = items[currentIndex];
     if (!item) return;
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    ctx.save();
-    ctx.translate(canvas.width / 2 + pan.x, canvas.height / 2 + pan.y);
-    ctx.scale(zoom, zoom);
-    ctx.translate(-400, -250);
-
-    // 1. Draw full true path
-    ctx.beginPath();
-    ctx.strokeStyle = '#e5e7eb';
-    ctx.lineWidth = 3;
-    item.fullPath.forEach((pt, idx) => {
-      if (idx === 0) ctx.moveTo(pt.x, pt.y);
-      else ctx.lineTo(pt.x, pt.y);
+    renderExecutionCanvas(ctx, {
+      type: item.type,
+      visibleSegments: item.visibleSegments,
+      anchors: item.anchors,
+      userStrokes: strokes,
+      graphMeta: item.graphMeta,
+      zoom,
+      pan,
     });
-    ctx.stroke();
+  }, [stage, items, currentIndex, strokes, zoom, pan]);
 
-    // 2. Draw visible segments
-    ctx.beginPath();
-    ctx.strokeStyle = '#3b82f6';
-    ctx.lineWidth = 4;
-    item.fullPath.forEach((pt, idx) => {
-      const inMask = pt.x >= item.maskRegion.startX && pt.x <= item.maskRegion.endX;
-      if (!inMask) {
-        if (idx === 0 || (item.fullPath[idx - 1] && item.fullPath[idx - 1].x >= item.maskRegion.startX)) {
-          ctx.moveTo(pt.x, pt.y);
-        } else {
-          ctx.lineTo(pt.x, pt.y);
-        }
-      }
-    });
-    ctx.stroke();
+  const summaryMetrics = useMemo(() => aggregateSessionMetrics(results), [results]);
 
-    // 3. Draw semi-transparent occlusion mask
-    ctx.fillStyle = 'rgba(59, 130, 246, 0.12)';
-    ctx.strokeStyle = '#ef4444';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([4, 4]);
-    ctx.fillRect(
-      item.maskRegion.startX,
-      item.maskRegion.startY,
-      item.maskRegion.endX - item.maskRegion.startX,
-      item.maskRegion.endY - item.maskRegion.startY
-    );
-    ctx.strokeRect(
-      item.maskRegion.startX,
-      item.maskRegion.startY,
-      item.maskRegion.endX - item.maskRegion.startX,
-      item.maskRegion.endY - item.maskRegion.startY
-    );
-    ctx.setLineDash([]);
-
-    ctx.fillStyle = '#dc2626';
-    ctx.font = '12px sans-serif';
-    ctx.fillText('Зона реконструкции (восстановите контур)', item.maskRegion.startX + 5, item.maskRegion.startY + 20);
-
-    // 4. Draw user strokes
-    ctx.strokeStyle = '#10b981';
-    ctx.lineWidth = 3;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    strokes.forEach(stroke => {
-      if (stroke.length === 0) return;
-      ctx.beginPath();
-      stroke.forEach((pt, i) => {
-        if (i === 0) ctx.moveTo(pt.x, pt.y);
-        else ctx.lineTo(pt.x, pt.y);
-      });
-      ctx.stroke();
-    });
-
-    ctx.restore();
-  }, [stage, currentIndex, items, strokes, zoom, pan]);
-
-  // Render Select Mode Stage
+  // -------------------------------------------------------------------------
+  // STAGE 1: SELECT MODE & CONFIG
+  // -------------------------------------------------------------------------
   if (stage === 'select-mode') {
     return (
-      <div className="min-h-screen bg-slate-900 text-slate-100 p-6 flex flex-col items-center">
-        <div className="w-full max-w-2xl bg-slate-800 rounded-xl p-6 shadow-xl border border-slate-700">
-          <button onClick={onBack} className="flex items-center text-slate-400 hover:text-white mb-4 transition">
-            <ArrowLeft className="w-5 h-5 mr-2" /> Назад в каталог
-          </button>
-          <h1 className="text-2xl font-bold mb-2">Восстановление контура и графиков</h1>
-          <p className="text-slate-400 text-sm mb-6">{appManifest.description}</p>
-
-          <div className="space-y-4 mb-6">
-            <h3 className="font-semibold text-slate-200">Выберите режим теста:</h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {appManifest.modes.map(mode => (
-                <button
-                  key={mode.mode_id}
-                  onClick={() => setSelectedModeId(mode.mode_id)}
-                  className={`p-4 rounded-lg border text-left transition ${
-                    selectedModeId === mode.mode_id
-                      ? 'bg-blue-600/20 border-blue-500 text-white'
-                      : 'bg-slate-700/50 border-slate-600 text-slate-300 hover:bg-slate-700'
-                  }`}
-                >
-                  <div className="font-semibold">{mode.title}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between bg-slate-700/30 p-4 rounded-lg border border-slate-700 mb-6">
-            <div>
-              <span className="font-medium text-slate-200">Режим на время</span>
-              <p className="text-xs text-slate-400">Ограничение по таймеру на прохождение всей серии</p>
-            </div>
-            <input
-              type="checkbox"
-              checked={isTimed}
-              onChange={e => setIsTimed(e.target.checked)}
-              className="w-5 h-5 accent-blue-600 cursor-pointer"
-            />
-          </div>
-
-          <button
-            onClick={() => handleStartSession(selectedModeId, isTimed)}
-            className="w-full bg-blue-600 hover:bg-blue-500 text-white font-semibold py-3 rounded-lg flex items-center justify-center space-x-2 transition shadow-lg"
-          >
-            <Play className="w-5 h-5" /> <span>Начать тестирование</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // Render Summary Stage
-  if (stage === 'summary') {
-    const results = trialResultsRef.current;
-    const meanAcc = results.length ? Math.round(results.reduce((a, b) => a + b.accuracy, 0) / results.length) : 0;
-    const meanJitter = results.length ? (results.reduce((a, b) => a + b.jitter, 0) / results.length).toFixed(3) : 0;
-
-    return (
-      <div className="min-h-screen bg-slate-900 text-slate-100 p-6 flex flex-col items-center">
-        <div className="w-full max-w-xl bg-slate-800 rounded-xl p-6 shadow-xl border border-slate-700 text-center">
-          <Award className="w-16 h-16 text-yellow-400 mx-auto mb-4" />
-          <h2 className="text-2xl font-bold mb-2">Итоги тестирования</h2>
-          <p className="text-slate-400 text-sm mb-6">Данные успешно переданы на сервер платформы Misli.</p>
-
-          <div className="grid grid-cols-2 gap-4 mb-6">
-            <div className="bg-slate-700/50 p-4 rounded-lg border border-slate-600">
-              <div className="text-sm text-slate-400">Средняя точность</div>
-              <div className="text-2xl font-bold text-emerald-400">{meanAcc}%</div>
-            </div>
-            <div className="bg-slate-700/50 p-4 rounded-lg border border-slate-600">
-              <div className="text-sm text-slate-400">Дрожжание руки (Jitter)</div>
-              <div className="text-2xl font-bold text-blue-400">{meanJitter}</div>
-            </div>
-          </div>
-
+      <div className="min-h-screen bg-slate-950 text-slate-100 p-4 sm:p-6 flex flex-col items-center">
+        <div className="w-full max-w-2xl bg-slate-900 rounded-2xl p-6 shadow-2xl border border-slate-800">
           <button
             onClick={onBack}
-            className="w-full bg-blue-600 hover:bg-blue-500 text-white font-semibold py-3 rounded-lg transition"
+            className="flex items-center text-slate-400 hover:text-white mb-4 transition text-sm"
           >
-            Вернуться в главное меню
+            <ArrowLeft className="w-4 h-4 mr-2" /> Назад в каталог
+          </button>
+
+          <h1 className="text-2xl font-bold text-white mb-2">{appManifest.title}</h1>
+          <p className="text-slate-400 text-sm mb-6 leading-relaxed">{appManifest.description}</p>
+
+          <div className="space-y-3 mb-6">
+            <h3 className="text-sm font-semibold text-slate-200">Режим тестирования</h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {appManifest.modes.map(mode => {
+                const selected = selectedModeId === mode.mode_id;
+                return (
+                  <button
+                    key={mode.mode_id}
+                    onClick={() => handleSelectMode(mode.mode_id)}
+                    className={`p-4 rounded-xl border text-left transition ${
+                      selected
+                        ? 'bg-sky-600/20 border-sky-500 text-white shadow-sm'
+                        : 'bg-slate-800/60 border-slate-700 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="font-semibold text-sm">{mode.title}</div>
+                    {MODE_DESCRIPTIONS[mode.mode_id] && (
+                      <p className="text-xs text-slate-400 mt-1 leading-snug">
+                        {MODE_DESCRIPTIONS[mode.mode_id]}
+                      </p>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+            <div className="bg-slate-800/50 p-4 rounded-xl border border-slate-700/80">
+              <div className="text-sm font-medium text-slate-200 mb-2">Количество заданий</div>
+              <div className="flex flex-wrap gap-2">
+                {TRIAL_COUNT_OPTIONS.map(n => (
+                  <button
+                    key={n}
+                    onClick={() => setTrialCount(n)}
+                    className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition ${
+                      trialCount === n
+                        ? 'bg-sky-600 border-sky-500 text-white'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-slate-800/50 p-4 rounded-xl border border-slate-700/80 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-medium text-slate-200">Режим на время</div>
+                  <p className="text-xs text-slate-400">Общий таймер на всю серию</p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={isTimed}
+                  onChange={e => setIsTimed(e.target.checked)}
+                  className="w-5 h-5 accent-sky-500 cursor-pointer"
+                />
+              </div>
+              {isTimed && (
+                <div className="flex flex-wrap gap-2">
+                  {TIME_LIMIT_OPTIONS.map(sec => (
+                    <button
+                      key={sec}
+                      onClick={() => setTimeLimitSec(sec)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-mono border transition ${
+                        timeLimitSec === sec
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      {sec}с
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 mb-6 text-xs text-slate-400 space-y-1.5">
+            <div className="text-slate-200 font-semibold">Принцип истинного замыкания (Closure)</div>
+            <p>
+              Во время выполнения скрытая часть (20–38%, не более 40% длины) полностью удалена — соедините
+              две янтарные граничные точки по симметрии, кривизне и контексту видимого контура.
+            </p>
+            <p>
+              Точный эталонный сегмент откроется только на экране итогов поверх вашего штриха.
+            </p>
+          </div>
+
+          <button
+            onClick={handleStartSession}
+            className="w-full bg-sky-600 hover:bg-sky-500 text-white font-semibold py-3 rounded-xl flex items-center justify-center gap-2 transition shadow-lg"
+          >
+            <Play className="w-5 h-5" />
+            <span>Начать тестирование</span>
           </button>
         </div>
       </div>
     );
   }
 
-  // Render Executing Stage
-  const currentItem = items[currentIndex];
+  // -------------------------------------------------------------------------
+  // STAGE 3: SUMMARY & POST-TEST REVEAL
+  // -------------------------------------------------------------------------
+  if (stage === 'summary') {
+    const expandedRecord =
+      expandedTrialIndex !== null ? results.find(r => r.trialIndex === expandedTrialIndex) ?? null : null;
+    const kindEntries = Object.entries(summaryMetrics.byKind) as Array<
+      [ItemKind, { count: number; meanAccuracy: number; meanErrorPx: number }]
+    >;
 
-  return (
-    <div className="min-h-screen bg-slate-900 text-slate-100 flex flex-col select-none">
-      <div className="bg-slate-800 border-b border-slate-700 px-6 py-3 flex items-center justify-between">
-        <button onClick={onBack} className="flex items-center text-slate-400 hover:text-white transition">
-          <ArrowLeft className="w-5 h-5 mr-2" /> Выход
-        </button>
-        <div className="font-semibold text-slate-200">
-          Задание {currentIndex + 1} из {items.length} : {currentItem?.title}
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 p-4 sm:p-6">
+        <div className="max-w-6xl mx-auto space-y-6">
+          {/* Header & Actions */}
+          <div className="bg-slate-900 rounded-2xl p-6 border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex items-start gap-4">
+              <div className="p-3 bg-amber-500/15 border border-amber-500/30 rounded-xl">
+                <Award className="w-8 h-8 text-amber-400" />
+              </div>
+              <div>
+                <h2 className="text-2xl font-bold text-white">Итоги и визуальный разбор</h2>
+                <p className="text-sm text-slate-400 mt-0.5">
+                  Наложение ваших штрихов на истинные скрытые контуры для оценки точности реконструкции.
+                </p>
+                <div className="mt-2">
+                  {submitState === 'submitting' && (
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                      Отправка результатов...
+                    </span>
+                  )}
+                  {submitState === 'saved' && (
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      Сохранено на сервере платформы Misli
+                    </span>
+                  )}
+                  {submitState === 'error' && (
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                      Ошибка сохранения: {submitError}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => setStage('select-mode')}
+                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-sm font-medium rounded-xl transition flex items-center gap-2"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Пройти снова</span>
+              </button>
+              <button
+                onClick={onBack}
+                className="px-4 py-2.5 bg-sky-600 hover:bg-sky-500 text-white text-sm font-semibold rounded-xl transition flex items-center gap-2"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>В каталог</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Aggregate KPI Cards */}
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+              <div className="text-xs text-slate-400">Средняя точность</div>
+              <div className={`text-2xl font-bold mt-1 ${accuracyColorClass(summaryMetrics.meanAccuracy)}`}>
+                {summaryMetrics.meanAccuracy.toFixed(1)}%
+              </div>
+            </div>
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+              <div className="text-xs text-slate-400">Симм. ошибка</div>
+              <div className="text-2xl font-bold text-white mt-1">{summaryMetrics.meanErrorPx} px</div>
+            </div>
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+              <div className="text-xs text-slate-400">Покрытие зоны</div>
+              <div className="text-2xl font-bold text-sky-400 mt-1">
+                {Math.round(summaryMetrics.meanCoverage * 100)}%
+              </div>
+            </div>
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+              <div className="text-xs text-slate-400">Дрожжание (Jitter)</div>
+              <div className="text-2xl font-bold text-indigo-400 mt-1">
+                {summaryMetrics.meanJitter.toFixed(3)}
+              </div>
+            </div>
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+              <div className="text-xs text-slate-400">Выполнено</div>
+              <div className="text-2xl font-bold text-white mt-1">
+                {summaryMetrics.completedTrials} / {summaryMetrics.totalTrials}
+              </div>
+              {summaryMetrics.skippedTrials > 0 && (
+                <div className="text-[11px] text-amber-400 mt-0.5">
+                  пропущено: {summaryMetrics.skippedTrials}
+                </div>
+              )}
+            </div>
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+              <div className="text-xs text-slate-400">Ср. перекрытие</div>
+              <div className="text-2xl font-bold text-rose-300 mt-1">
+                {Math.round(summaryMetrics.meanOcclusionRatio * 100)}%
+              </div>
+            </div>
+          </div>
+
+          {/* Breakdown by Shape / Graph Kind */}
+          {kindEntries.length > 0 && (
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+              <div className="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-3">
+                Точность по типам фигур и графиков
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {kindEntries.map(([kind, stat]) => (
+                  <div
+                    key={kind}
+                    className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs flex items-center gap-2"
+                  >
+                    <span className="text-slate-300">{ITEM_KIND_LABELS[kind]}</span>
+                    <span className="text-slate-500">×{stat.count}</span>
+                    <span className={`font-semibold ${accuracyColorClass(stat.meanAccuracy)}`}>
+                      {stat.meanAccuracy.toFixed(0)}%
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Legend & Focus Toggle */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900 border border-slate-800 rounded-xl px-4 py-3">
+            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
+              <span className="flex items-center gap-1.5">
+                <span className="w-4 h-1 rounded bg-sky-400/70 inline-block" />
+                Видимый контекст
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-4 border-t-2 border-dashed border-rose-400 inline-block" />
+                Истинный скрытый контур
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-4 h-1 rounded bg-emerald-400 inline-block" />
+                Ваш штрих
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block" />
+                Точки разрыва
+              </span>
+            </div>
+
+            <button
+              onClick={() => setFocusOnGap(prev => !prev)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
+                focusOnGap
+                  ? 'bg-sky-600/25 border-sky-500 text-sky-200'
+                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              {focusOnGap ? 'Показать целиком' : 'Увеличить скрытую зону'}
+            </button>
+          </div>
+
+          {/* Per-Trial Reveal Overlay Cards */}
+          {results.length === 0 ? (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-slate-400">
+              Сессия завершена до прохождения заданий.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {results.map(record => {
+                const overdrawn = record.lengthRatio > OVERDRAW_TOLERANCE_RATIO;
+                return (
+                  <div
+                    key={`${record.item.id}-${record.trialIndex}`}
+                    className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden flex flex-col"
+                  >
+                    <div className="px-4 py-3 border-b border-slate-800 flex items-start justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-mono text-slate-500">#{record.trialIndex + 1}</span>
+                          <span className="font-semibold text-sm text-white">{record.item.title}</span>
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
+                            Скрыто {Math.round(record.item.occlusionRatio * 100)}%
+                          </span>
+                          {record.skipped && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              Пропущено
+                            </span>
+                          )}
+                          {record.timedOut && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                              Время вышло
+                            </span>
+                          )}
+                          {!record.skipped && !record.hasDrawing && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">
+                              Без штриха
+                            </span>
+                          )}
+                        </div>
+                        {record.item.details && (
+                          <div className="text-[11px] font-mono text-slate-400 mt-1">{record.item.details}</div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`text-xs font-bold px-2.5 py-1 rounded-lg border ${accuracyBadgeClass(
+                            record.accuracy
+                          )}`}
+                        >
+                          {record.accuracy.toFixed(1)}%
+                        </span>
+                        <button
+                          onClick={() => setExpandedTrialIndex(record.trialIndex)}
+                          title="Увеличить разбор"
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
+                        >
+                          <Maximize2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      onClick={() => setExpandedTrialIndex(record.trialIndex)}
+                      className="bg-slate-950 cursor-pointer relative group"
+                    >
+                      <RevealCanvas record={record} focusOnGap={focusOnGap} />
+                    </div>
+
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 px-4 py-3 text-center bg-slate-900/90 border-t border-slate-800">
+                      <div>
+                        <div className="text-[10px] text-slate-500">Симм. ош.</div>
+                        <div className="text-xs font-semibold text-slate-100">{record.symmetricErrorPx} px</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500">Макс. откл.</div>
+                        <div className="text-xs font-semibold text-slate-100">{record.maxDeviationPx} px</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500">Покрытие</div>
+                        <div className="text-xs font-semibold text-sky-300">
+                          {Math.round(record.coverage * 100)}%
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500">Длина U/T</div>
+                        <div
+                          className={`text-xs font-semibold ${
+                            overdrawn ? 'text-amber-300' : 'text-slate-100'
+                          }`}
+                          title={
+                            overdrawn
+                              ? `Штраф за перерисовку ×${record.overdrawPenaltyFactor.toFixed(2)}`
+                              : undefined
+                          }
+                        >
+                          {record.lengthRatio.toFixed(2)}×
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500">Jitter</div>
+                        <div className="text-xs font-semibold text-indigo-300">{record.jitter.toFixed(3)}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500">Время</div>
+                        <div className="text-xs font-semibold text-slate-200">
+                          {(record.durationMs / 1000).toFixed(1)}с
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
-        {isTimed && (
-          <div className="flex items-center text-amber-400 font-mono font-bold">
-            <Clock className="w-4 h-4 mr-1" /> {timeLeft}с
+
+        {/* Expanded Reveal Modal */}
+        {expandedRecord && (
+          <div
+            onClick={() => setExpandedTrialIndex(null)}
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm p-4 flex items-center justify-center"
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              className="w-full max-w-4xl bg-slate-900 border border-slate-700 rounded-2xl overflow-hidden shadow-2xl"
+            >
+              <div className="px-5 py-3 border-b border-slate-800 flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-semibold text-white">
+                    #{expandedRecord.trialIndex + 1} · {expandedRecord.item.title}
+                  </div>
+                  {expandedRecord.item.details && (
+                    <div className="text-xs font-mono text-slate-400">{expandedRecord.item.details}</div>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setFocusOnGap(prev => !prev)}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+                  >
+                    {focusOnGap ? 'Полный вид' : 'Фокус на разрыв'}
+                  </button>
+                  <button
+                    onClick={() => setExpandedTrialIndex(null)}
+                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <div className="bg-slate-950">
+                <RevealCanvas record={expandedRecord} focusOnGap={focusOnGap} />
+              </div>
+              <div className="px-5 py-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-300">
+                <div>
+                  Точность: <strong className={accuracyColorClass(expandedRecord.accuracy)}>{expandedRecord.accuracy.toFixed(1)}%</strong>
+                  {' · '}User→True: <strong>{expandedRecord.meanUserToTruePx} px</strong>
+                  {' · '}True→User: <strong>{expandedRecord.meanTrueToUserPx} px</strong>
+                  {' · '}Покрытие: <strong>{Math.round(expandedRecord.coverage * 100)}%</strong>
+                </div>
+                <div>
+                  Перекрытие: <strong>{Math.round(expandedRecord.item.occlusionRatio * 100)}%</strong>
+                  {' · '}Штраф длины: <strong>×{expandedRecord.overdrawPenaltyFactor.toFixed(2)}</strong>
+                  {' · '}Дрожжание: <strong>{expandedRecord.jitter.toFixed(3)}</strong>
+                </div>
+              </div>
+            </div>
           </div>
         )}
       </div>
+    );
+  }
 
-      <div className="flex-1 flex flex-col items-center justify-center p-4">
-        <div className="flex items-center space-x-3 mb-4 bg-slate-800/80 backdrop-blur px-4 py-2 rounded-lg border border-slate-700 shadow-md">
+  // -------------------------------------------------------------------------
+  // STAGE 2: EXECUTING
+  // -------------------------------------------------------------------------
+  const currentItem = items[currentIndex];
+  const isLastTrial = currentIndex + 1 >= items.length;
+  const hasAnyStrokes = strokes.some(s => s.length > 0);
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col select-none">
+      {/* Top Status Bar */}
+      <div className="bg-slate-900 border-b border-slate-800 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+        <button
+          onClick={onBack}
+          className="flex items-center text-slate-400 hover:text-white transition text-sm"
+        >
+          <ArrowLeft className="w-4 h-4 mr-1.5" /> Выход
+        </button>
+
+        <div className="flex items-center gap-3 text-sm">
+          <span className="font-semibold text-white">
+            Задание {currentIndex + 1} / {items.length}
+          </span>
+          <span className="text-slate-400">·</span>
+          <span className="text-sky-300 font-medium">{currentItem?.title}</span>
+          {currentItem && (
+            <span className="hidden sm:inline-block text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
+              Скрыто {Math.round(currentItem.occlusionRatio * 100)}%
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-3">
+          {isTimed && (
+            <div
+              className={`flex items-center font-mono font-bold text-sm px-2.5 py-1 rounded-lg border ${
+                timeLeft <= 10
+                  ? 'bg-rose-500/20 border-rose-500/40 text-rose-300 animate-pulse'
+                  : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+              }`}
+            >
+              <Clock className="w-4 h-4 mr-1.5" />
+              {timeLeft}с
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Main Workspace */}
+      <div className="flex-1 flex flex-col items-center justify-center p-4 gap-3">
+        {/* Toolbar */}
+        <div className="flex flex-wrap items-center justify-center gap-2 bg-slate-900 px-3 py-2 rounded-xl border border-slate-800 shadow-lg">
           <button
             onClick={handleUndo}
-            className="flex items-center space-x-1 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded text-sm transition"
-            title="Отменить последний штрих"
+            disabled={strokes.length === 0}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg text-xs sm:text-sm transition"
+            title="Отменить последний штрих (Ctrl+Z)"
           >
-            <RotateCcw className="w-4 h-4" /> <span>Отменить</span>
+            <Undo2 className="w-4 h-4" />
+            <span>Отменить</span>
           </button>
+
           <button
-            onClick={() => setZoom(z => Math.min(3, z + 0.25))}
-            className="p-2 bg-slate-700 hover:bg-slate-600 rounded transition"
-            title="Приблизить"
+            onClick={handleClear}
+            disabled={!hasAnyStrokes}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg text-xs sm:text-sm transition"
+            title="Очистить все штрихи"
           >
-            <ZoomIn className="w-4 h-4" />
+            <Eraser className="w-4 h-4" />
+            <span>Очистить</span>
           </button>
+
+          <div className="h-5 w-px bg-slate-700 mx-0.5 hidden sm:block" />
+
           <button
-            onClick={() => setZoom(z => Math.max(1, z - 0.25))}
-            className="p-2 bg-slate-700 hover:bg-slate-600 rounded transition"
+            onClick={() => setZoom(z => Math.max(MIN_ZOOM, Number((z - 0.25).toFixed(2))))}
+            disabled={zoom <= MIN_ZOOM}
+            className="p-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 rounded-lg transition"
             title="Отдалить"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
           <button
-            onClick={handleSkip}
-            className="flex items-center space-x-1 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded text-sm transition text-amber-300"
-            title="Пропустить тест"
+            onClick={handleResetView}
+            className="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded-lg text-xs font-mono text-slate-300 transition min-w-[54px]"
+            title="Сбросить масштаб и позицию"
           >
-            <SkipForward className="w-4 h-4" /> <span>Пропустить</span>
+            {zoom.toFixed(2)}×
           </button>
           <button
-            onClick={handleNextTrial}
-            className="flex items-center space-x-1 px-4 py-1.5 bg-blue-600 hover:bg-blue-500 rounded text-sm font-semibold transition"
+            onClick={() => setZoom(z => Math.min(MAX_ZOOM, Number((z + 0.25).toFixed(2))))}
+            disabled={zoom >= MAX_ZOOM}
+            className="p-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 rounded-lg transition"
+            title="Приблизить"
           >
-            <CheckCircle2 className="w-4 h-4" /> <span>Готово / Далее</span>
+            <ZoomIn className="w-4 h-4" />
+          </button>
+
+          <div className="h-5 w-px bg-slate-700 mx-0.5 hidden sm:block" />
+
+          <button
+            onClick={handleSkip}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg text-xs sm:text-sm transition text-amber-300"
+            title="Пропустить текущее задание"
+          >
+            <SkipForward className="w-4 h-4" />
+            <span>Пропустить</span>
+          </button>
+
+          <button
+            onClick={handleFinishEarly}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-rose-900/50 border border-slate-700 hover:border-rose-600/50 rounded-lg text-xs sm:text-sm transition text-rose-300"
+            title="Завершить тест и перейти к итогам"
+          >
+            <Flag className="w-4 h-4" />
+            <span>Завершить</span>
+          </button>
+
+          <button
+            onClick={handleNextTrial}
+            className="flex items-center gap-1.5 px-4 py-1.5 bg-sky-600 hover:bg-sky-500 rounded-lg text-xs sm:text-sm font-semibold transition"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            <span>{isLastTrial ? 'Готово (итоги)' : 'Далее'}</span>
           </button>
         </div>
 
-        <div className="bg-slate-950 rounded-xl border border-slate-800 shadow-2xl overflow-hidden relative cursor-crosshair">
+        {/* Instruction Banner */}
+        <div className="text-xs text-slate-400 text-center">
+          Восстановите недостающий фрагмент между <span className="text-amber-300 font-medium">янтарными точками</span> по памяти и симметрии.
+        </div>
+
+        {/* Drawing Canvas */}
+        <div
+          className={`w-full max-w-[800px] bg-slate-950 rounded-2xl border border-slate-800 shadow-2xl overflow-hidden relative ${
+            isPanning ? 'cursor-grabbing' : 'cursor-crosshair'
+          }`}
+        >
           <canvas
             ref={canvasRef}
-            width={800}
-            height={500}
-            onMouseDown={startDrawing}
-            onMouseMove={draw}
-            onMouseUp={stopDrawing}
-            onMouseLeave={stopDrawing}
-            className="block"
+            width={CANVAS_WIDTH}
+            height={CANVAS_HEIGHT}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerLeave={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            style={{ touchAction: 'none' }}
+            className="block w-full h-auto"
           />
-          <div className="absolute bottom-3 left-3 text-xs text-slate-500 bg-slate-900/80 px-2 py-1 rounded">
-            Зум: {zoom.toFixed(2)}x | Зажмите Shift/Среднюю кнопку мыши для панорамирования
+          <div className="absolute bottom-2.5 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+            <div className="text-[11px] text-slate-400 bg-slate-900/85 border border-slate-800 px-2.5 py-1 rounded-lg">
+              Колесо — зум · Shift / СКМ — панорамирование
+            </div>
+            <div className="hidden sm:flex items-center gap-3 text-[11px] text-slate-400 bg-slate-900/85 border border-slate-800 px-2.5 py-1 rounded-lg">
+              <span className="flex items-center gap-1">
+                <span className="w-3 h-0.5 bg-sky-400 inline-block" /> Контур
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-amber-400 inline-block" /> Границы
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-3 h-0.5 bg-emerald-400 inline-block" /> Штрих
+              </span>
+            </div>
           </div>
         </div>
       </div>
